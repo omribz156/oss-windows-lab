@@ -1,0 +1,77 @@
+name: Verify upstream rm fix in Microsoft Coreutils
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  junctions:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      LANG: C
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reproduce Microsoft Coreutils issue 200 on its current pin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '9233b38b2f52ef579732f3b732aa46ce6710e516'
+          $pin = '1c5cd93cc1b2f59d44fb08c6161d9776a874449c'
+          git init source
+          cd source
+          git remote add origin https://github.com/microsoft/coreutils.git
+          git fetch --depth 1 origin $base
+          git checkout --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne $base) { throw 'Unexpected Microsoft commit' }
+          git -c core.autocrlf=false submodule update --init --recursive --depth 1
+          if ((git -C deps/coreutils rev-parse HEAD) -ne $pin) { throw 'Unexpected fork commit' }
+          rustup target add $env:TARGET
+          rustc -Vv
+          cargo build --locked --target $env:TARGET --bin coreutils
+          python ../tests/check_rm.py before target/$env:TARGET/debug/coreutils.exe
+      - name: Apply only the rm fix and regression test from uutils/coreutils 12642
+        working-directory: source/deps/coreutils
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $fix = 'd003f9d7e0d8f234ea81ec3390193c94cb8db077'
+          $test = 'fb9ed3ad4d6e9724e1693a611af8c23ba8f7dad7'
+          git config core.autocrlf false
+          git fetch --depth 3 https://github.com/uutils/coreutils.git $test
+          if ((git rev-parse 'FETCH_HEAD^') -ne $fix) { throw 'Unexpected upstream history' }
+          git cherry-pick --no-commit $fix $test
+          git diff --cached --check
+          git diff --cached --stat
+          if ((git write-tree) -ne 'd48a92cb3f8a83889a630e8173e1d3112c117b64') { throw 'Unexpected backport tree' }
+          git diff --exit-code --quiet
+      - name: Rebuild the full binary and verify both junctions and original data
+        working-directory: source
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --target $env:TARGET --bin coreutils
+          python ../tests/check_rm.py after target/$env:TARGET/debug/coreutils.exe
+      - name: Run upstream directory symlink test on the pinned fork
+        working-directory: source/deps/coreutils
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --target $env:TARGET --no-default-features --features rm --test tests test_rm::test_symlink_dir -- --exact |
+            Tee-Object -Variable output
+          if (-not ($output -match 'test test_rm::test_symlink_dir .* ok')) { throw 'Directory symlink test did not pass' }

@@ -34,6 +34,7 @@ def junctions(binary, parent, label):
           "mirror removed", removed, "target intact")
     require((removed and result.returncode == 0 and not result.stderr)
             or (not removed and result.returncode == 1 and denied), "Unexpected rm outcome")
+    return removed
 
 
 def batching(binary, root):
