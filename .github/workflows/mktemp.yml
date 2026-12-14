@@ -1,0 +1,54 @@
+name: Windows mktemp checks
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  mktemp:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: C
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the unmodified upstream command
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pin = 'ed771e548b1a664c230a783fbe1e23fde882cbb2'
+          git init source
+          git -C source config core.autocrlf false
+          git -C source fetch --depth=1 https://github.com/uutils/coreutils.git $pin
+          git -C source checkout --detach FETCH_HEAD
+          if ((git -C source rev-parse HEAD) -ne $pin) { throw 'Wrong upstream commit' }
+          rustc -Vv
+          cd source
+          cargo build --locked --no-default-features --features mktemp --bin coreutils
+      - name: Reproduce on Microsoft Coreutils and upstream
+        run: python tests/test_mktemp.py before
+      - name: Apply patch and run upstream mktemp tests
+        shell: pwsh
+        working-directory: source
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $patch = (Resolve-Path ../patches/mktemp.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git apply --check $patch
+          git apply $patch
+          git diff --check
+          cargo test --locked --no-default-features --features mktemp --test tests test_mktemp -- --list |
+            Tee-Object -Variable cases
+          if (@($cases -match 'test_windows_tmpdir_precedence::').Count -ne 5) { throw 'Wrong test count' }
+          cargo test --locked --no-default-features --features mktemp --test tests test_mktemp
+      - name: Verify patched command and fallback behavior
+        run: python tests/test_mktemp.py after

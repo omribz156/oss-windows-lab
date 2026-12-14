@@ -1,0 +1,109 @@
+diff --git a/src/uu/mktemp/locales/en-US.ftl b/src/uu/mktemp/locales/en-US.ftl
+index 10c10f0..1df370a 100644
+--- a/src/uu/mktemp/locales/en-US.ftl
++++ b/src/uu/mktemp/locales/en-US.ftl
+@@ -7,8 +7,8 @@ mktemp-help-dry-run = do not create anything; merely print a name (unsafe)
+ mktemp-help-quiet = Fail silently if an error occurs.
+ mktemp-help-suffix = append SUFFIX to TEMPLATE; SUFFIX must not contain a path separator. This option is implied if TEMPLATE does not end with X.
+ mktemp-help-p = short form of --tmpdir
+-mktemp-help-tmpdir = interpret TEMPLATE relative to DIR; if DIR is not specified, use $TMPDIR ($TMP on windows) if set, else /tmp. With this option, TEMPLATE must not be an absolute name; unlike with -t, TEMPLATE may contain slashes, but mktemp creates only the final component
+-mktemp-help-t = Generate a template (using the supplied prefix and TMPDIR (TMP on windows) if set) to create a filename template [deprecated]
++mktemp-help-tmpdir = interpret TEMPLATE relative to DIR; if DIR is not specified, use $TMPDIR if non-empty, otherwise the system temporary directory. With this option, TEMPLATE must not be an absolute name; unlike with -t, TEMPLATE may contain slashes, but mktemp creates only the final component
++mktemp-help-t = use $TMPDIR if non-empty, then $TMP on Windows, then -p DIR or the system temporary directory [deprecated]
+ 
+ # Error messages
+ mktemp-error-persist-file = could not persist file { $path }
+diff --git a/src/uu/mktemp/locales/fr-FR.ftl b/src/uu/mktemp/locales/fr-FR.ftl
+index 2a0eff7..5988ad2 100644
+--- a/src/uu/mktemp/locales/fr-FR.ftl
++++ b/src/uu/mktemp/locales/fr-FR.ftl
+@@ -7,8 +7,8 @@ mktemp-help-dry-run = ne rien créer ; afficher seulement un nom (dangereux)
+ mktemp-help-quiet = Échouer silencieusement si une erreur se produit.
+ mktemp-help-suffix = ajouter SUFFIXE au MODÈLE ; SUFFIXE ne doit pas contenir un séparateur de chemin. Cette option est implicite si MODÈLE ne se termine pas par X.
+ mktemp-help-p = forme courte de --tmpdir
+-mktemp-help-tmpdir = interpréter MODÈLE relativement à RÉP ; si RÉP n'est pas spécifié, utiliser $TMPDIR ($TMP sur windows) si défini, sinon /tmp. Avec cette option, MODÈLE ne doit pas être un nom absolu ; contrairement à -t, MODÈLE peut contenir des barres obliques, mais mktemp ne crée que le composant final
+-mktemp-help-t = Générer un modèle (en utilisant le préfixe fourni et TMPDIR (TMP sur windows) si défini) pour créer un modèle de nom de fichier [obsolète]
++mktemp-help-tmpdir = interpréter MODÈLE relativement à RÉP ; si RÉP n'est pas spécifié, utiliser $TMPDIR si non vide, sinon le répertoire temporaire du système. Avec cette option, MODÈLE ne doit pas être un nom absolu ; contrairement à -t, MODÈLE peut contenir des barres obliques, mais mktemp ne crée que le composant final
++mktemp-help-t = utiliser $TMPDIR si non vide, puis $TMP sous Windows, puis -p RÉP ou le répertoire temporaire du système [obsolète]
+ 
+ # Messages d'erreur
+ mktemp-error-persist-file = impossible de conserver le fichier { $path }
+diff --git a/src/uu/mktemp/src/mktemp.rs b/src/uu/mktemp/src/mktemp.rs
+index 1ef31cc..a3d61d0 100644
+--- a/src/uu/mktemp/src/mktemp.rs
++++ b/src/uu/mktemp/src/mktemp.rs
+@@ -128,9 +128,8 @@ impl Options {
+                 (tmpdir, OsString::from(template))
+             }
+             Some(template) => {
+-                let tmpdir = if let Some(tmpdir) =
+-                    env::var_os(TMPDIR_ENV_VAR).filter(|dir| !dir.is_empty())
+-                    && matches.get_flag(OPT_T)
++                let tmpdir = if matches.get_flag(OPT_T)
++                    && let Some(tmpdir) = tmpdir_for_t()
+                 {
+                     Some(PathBuf::from(tmpdir))
+                 } else if tmpdir.is_some() {
+@@ -596,8 +595,24 @@ fn exec(
+     Ok(path)
+ }
+ 
+-/// Reads from `TMPDIR_ENV_VAR` but defaults to /tmp if value is set to empty string.
++fn nonempty_tmpdir() -> Option<OsString> {
++    env::var_os("TMPDIR").filter(|dir| !dir.is_empty())
++}
++
++/// With -t, a non-empty environment override takes precedence over -p.
++fn tmpdir_for_t() -> Option<OsString> {
++    let dir = nonempty_tmpdir();
++    #[cfg(windows)]
++    let dir = dir.or_else(|| env::var_os("TMP").filter(|dir| !dir.is_empty()));
++    dir
++}
++
+ fn get_tmpdir_env_or_default() -> PathBuf {
++    // Windows' native temp directory lookup ignores TMPDIR.
++    #[cfg(windows)]
++    if let Some(dir) = nonempty_tmpdir() {
++        return PathBuf::from(dir);
++    }
+     match env::var_os(TMPDIR_ENV_VAR) {
+         Some(val) if val.is_empty() => PathBuf::from(FALLBACK_TMPDIR),
+         // WASI's `std::env::temp_dir()` unconditionally panics,
+diff --git a/tests/by-util/test_mktemp.rs b/tests/by-util/test_mktemp.rs
+index 1a7c453..09203d3 100644
+--- a/tests/by-util/test_mktemp.rs
++++ b/tests/by-util/test_mktemp.rs
+@@ -829,6 +829,32 @@ fn test_mktemp_with_posixly_correct() {
+         .succeeds();
+ }
+ 
++#[cfg(windows)]
++#[rstest::rstest]
++#[case(&[], "preferred", "preferred")]
++#[case(&["--tmpdir", "fooXXX"], "preferred", "preferred")]
++#[case(&["-t", "-p", "explicit", "fooXXX"], "preferred", "preferred")]
++#[case(&["-p", "explicit", "fooXXX"], "preferred", "explicit")]
++#[case(&[], "", "native")]
++fn test_windows_tmpdir_precedence(
++    #[case] args: &[&str],
++    #[case] tmpdir: &str,
++    #[case] expected: &str,
++) {
++    let (at, mut ucmd) = at_and_ucmd!();
++    for dir in ["preferred", "native", "explicit"] {
++        at.mkdir(dir);
++    }
++    let result = ucmd
++        .env("TMPDIR", tmpdir)
++        .env("TMP", at.plus_as_string("native"))
++        .args(args)
++        .succeeds();
++    let path = at.plus(result.stdout_str().trim_end());
++    assert_eq!(path.parent(), Some(at.plus(expected).as_path()));
++    assert!(path.is_file());
++}
++
+ /// Test that files are created relative to `TMPDIR` environment variable.
+ #[test]
+ fn test_tmpdir_env_var() {
