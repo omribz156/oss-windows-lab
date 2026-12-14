@@ -1,0 +1,55 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 30290ee..a080d40 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -457,6 +457,7 @@ dependencies = [
+  "uu_true",
+  "uu_truncate",
+  "uu_tsort",
++ "uu_tty",
+  "uu_unexpand",
+  "uu_uniq",
+  "uu_unlink",
+@@ -3354,6 +3355,17 @@ dependencies = [
+  "uucore 0.11.0",
+ ]
+ 
++[[package]]
++name = "uu_tty"
++version = "0.11.0"
++dependencies = [
++ "clap",
++ "fluent",
++ "rustix",
++ "uucore 0.11.0",
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "uu_unexpand"
+ version = "0.11.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 65f20a9..dcf0144 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -105,6 +105,7 @@ tr = { package = "uu_tr", path = "deps/coreutils/src/uu/tr" }
+ true = { package = "uu_true", path = "deps/coreutils/src/uu/true" }
+ truncate = { package = "uu_truncate", path = "deps/coreutils/src/uu/truncate" }
+ tsort = { package = "uu_tsort", path = "deps/coreutils/src/uu/tsort" }
++tty = { package = "uu_tty", path = "deps/coreutils/src/uu/tty" }
+ unexpand = { package = "uu_unexpand", path = "deps/coreutils/src/uu/unexpand" }
+ uniq = { package = "uu_uniq", path = "deps/coreutils/src/uu/uniq" }
+ unlink = { package = "uu_unlink", path = "deps/coreutils/src/uu/unlink" }
+diff --git a/README.md b/README.md
+index 568058b..d20bf81 100644
+--- a/README.md
++++ b/README.md
+@@ -123,7 +123,7 @@ Commands that exist upstream but aren't shipped here because they rely on POSIX-
+ * `dircolors`, `shred`, `sync`, `uname`: Not particularly useful on Windows.
+ * `chcon`, `chgrp`, `chmod`, `chown`, `chroot`, `groups`, `hostid`, `id`, `install`,
+   `logname`, `mkfifo`, `mknod`, `nice`, `nohup`, `pinky`, `runcon`, `stdbuf`,
+-  `stty`, `tty`, `users`, `who`: POSIX-only concepts unavailable on Windows.
++  `stty`, `users`, `who`: POSIX-only concepts unavailable on Windows.
+ 
+ <br/>
+ 
