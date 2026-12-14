@@ -1,8 +1,8 @@
 diff --git a/README.md b/README.md
-index b18bca3..4f56066 100644
+index b18bca3..aad42b8 100644
 --- a/README.md
 +++ b/README.md
-@@ -102,12 +102,20 @@ Legend: ✅ ships and works · ⚠️ ships but conflicts with a built-in · 
+@@ -102,12 +102,22 @@ Legend: ✅ ships and works · ⚠️ ships but conflicts with a built-in · 
  | **File permissions**  | Windows uses ACLs, not POSIX permission bits. Permission-based predicates (for example `find -perm`) may behave differently or be unavailable. |
  | **Symbolic links**    | Reading existing symbolic links works without elevation. Creating new symbolic links requires Developer Mode ([**Settings > System > Advanced**](https://learn.microsoft.com/windows/advanced-settings)) or an elevated terminal. |
  
@@ -15,10 +15,12 @@ index b18bca3..4f56066 100644
 -unchanged. Rich text and named macOS pasteboards are unsupported.
 +unchanged.
 +
-+Use `git diff --name-only | pbcopy` to put UTF-8 text on the clipboard.
++Use `git -c core.quotePath=false diff --name-only | pbcopy` to put UTF-8 text on the clipboard.
 +LF becomes CRLF and existing CRLF is preserved. Empty input replaces the
 +clipboard with empty text, even if the previous command in a pipeline failed.
 +Invalid UTF-8 and embedded NULs are rejected before the clipboard is opened.
++If Windows fails to store the text after clearing the clipboard, the previous
++contents are lost. Windows clipboard history and sync settings apply.
 +
 +Both commands handle plain text only. Rich text and named macOS pasteboards
 +are unsupported.
@@ -250,7 +252,7 @@ index 0000000..677261f
 +    }
 +}
 diff --git a/src/pbpaste.rs b/src/pbpaste.rs
-index 40c8d24..6230a90 100644
+index f7fafe3..f16173d 100644
 --- a/src/pbpaste.rs
 +++ b/src/pbpaste.rs
 @@ -2,14 +2,11 @@
@@ -269,7 +271,7 @@ index 40c8d24..6230a90 100644
  use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
  use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
  
-@@ -25,31 +22,14 @@ pub fn uumain<T: Args>(args: T) -> UResult<()> {
+@@ -25,33 +22,14 @@ pub fn uumain<T: Args>(args: T) -> UResult<()> {
      uucore::clap_localization::handle_clap_result_with_exit_code(uu_app(), args, 2)?;
  
      // Release the clipboard before a slow pipe can block us.
@@ -296,7 +298,9 @@ index 40c8d24..6230a90 100644
 -
 -    let result = read_open_clipboard();
 -    // SAFETY: This thread opened the clipboard and has released its data.
--    unsafe { CloseClipboard() };
+-    if unsafe { CloseClipboard() } == 0 && result.is_ok() {
+-        return Err(io::Error::last_os_error());
+-    }
 -    result
 -}
 -

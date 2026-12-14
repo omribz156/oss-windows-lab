@@ -68,10 +68,10 @@ index 0191371..b294857 100644
  use std::cmp;
 diff --git a/src/pbpaste.rs b/src/pbpaste.rs
 new file mode 100644
-index 0000000..40c8d24
+index 0000000..f7fafe3
 --- /dev/null
 +++ b/src/pbpaste.rs
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,128 @@
 +// Licensed under the MIT License.
 +
 +use std::io::{self, Write as _};
@@ -120,7 +120,9 @@ index 0000000..40c8d24
 +
 +    let result = read_open_clipboard();
 +    // SAFETY: This thread opened the clipboard and has released its data.
-+    unsafe { CloseClipboard() };
++    if unsafe { CloseClipboard() } == 0 && result.is_ok() {
++        return Err(io::Error::last_os_error());
++    }
 +    result
 +}
 +
@@ -162,7 +164,11 @@ index 0000000..40c8d24
 +    let units = unsafe { std::slice::from_raw_parts(data, len) };
 +    let text =
 +        String::from_utf16(units).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-+    Ok(text.replace("\r\n", "\n"))
++    if text.contains("\r\n") {
++        Ok(text.replace("\r\n", "\n"))
++    } else {
++        Ok(text)
++    }
 +}
 +
 +#[cfg(test)]
