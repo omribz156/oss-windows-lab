@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from test_pbpaste import expect, run
+from test_pbpaste import busy_clipboard, expect, run
 
 
 def main(binary):
@@ -49,14 +49,10 @@ def main(binary):
         for bad in [b"a\0b", b"bad\xff"]:
             expect(run(copy, data=bad, code=1), b"")
         expect(run(copy + ["extra"], code=2), b"")
-        if not user.OpenClipboard(None):
-            raise RuntimeError("Could not reserve clipboard")
-        try:
+        with busy_clipboard(user):
             expect(run(copy, data=b"busy", code=1), b"")
             if b"UTF-8" not in run(copy + ["--help"]):
                 raise RuntimeError("Missing help text")
-        finally:
-            user.CloseClipboard()
         if before != user.GetClipboardSequenceNumber():
             raise RuntimeError("Clipboard changed on failure")
         check_text("שלום🙂\r\n\r\n")

@@ -1,4 +1,5 @@
 """Use synthetic data only on a disposable Windows runner. Never log clipboard bytes."""
+from contextlib import contextmanager
 import ctypes
 import os
 from pathlib import Path
@@ -18,6 +19,40 @@ def run(command, *, code=0, cwd=None, data=b""):
 def expect(output, expected):
     if output != expected:
         raise RuntimeError("Unexpected output (contents withheld)")
+
+
+@contextmanager
+def busy_clipboard(user):
+    """Hold the clipboard with a distinct window and verify the reservation."""
+    from ctypes import wintypes as win
+
+    user.CreateWindowExW.argtypes = (
+        win.DWORD, win.LPCWSTR, win.LPCWSTR, win.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        win.HWND, win.HMENU, win.HINSTANCE, win.LPVOID,
+    )
+    user.CreateWindowExW.restype = win.HWND
+    user.OpenClipboard.argtypes = (win.HWND,)
+    user.GetOpenClipboardWindow.restype = win.HWND
+    user.DestroyWindow.argtypes = (win.HWND,)
+    # HWND_MESSAGE creates a message-only window. A null handle would
+    # leave us unable to check which window actually holds the clipboard.
+    owner = user.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, -3, None, None, None)
+    if not owner:
+        raise RuntimeError("Could not create clipboard test window")
+    try:
+        if not user.OpenClipboard(owner):
+            raise RuntimeError("Could not reserve clipboard")
+        try:
+            if user.GetOpenClipboardWindow() != owner:
+                raise RuntimeError("Test window did not acquire clipboard")
+            yield
+            if user.GetOpenClipboardWindow() != owner:
+                raise RuntimeError("Test window lost its reservation")
+        finally:
+            user.CloseClipboard()
+    finally:
+        user.DestroyWindow(owner)
 
 
 def main(binary):
@@ -62,14 +97,10 @@ def main(binary):
                    "שלום🙂\n".encode())
         if before != user.GetClipboardSequenceNumber():
             raise RuntimeError("Clipboard changed during read checks")
-        if not user.OpenClipboard(None):
-            raise RuntimeError("Could not reserve clipboard for contention test")
-        try:
+        with busy_clipboard(user):
             expect(run(paste, code=1), b"")
             if b"UTF-8" not in run(paste + ["--help"]):
                 raise RuntimeError("Missing help text")
-        finally:
-            user.CloseClipboard()
         expect(run(paste), expected)
     finally:
         seed("Clear()")
