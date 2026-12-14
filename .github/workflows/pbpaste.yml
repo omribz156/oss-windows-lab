@@ -2,6 +2,11 @@ name: Windows clipboard checks
 on:
   workflow_dispatch:
     inputs:
+      arch:
+        description: Native Windows architecture
+        type: choice
+        options: [x64, arm64]
+        default: x64
       pair:
         description: Include pbcopy and round-trip tests
         type: boolean
@@ -12,9 +17,10 @@ permissions:
 
 jobs:
   pbpaste:
-    runs-on: windows-2025
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 20
     env:
+      TARGET: ${{ inputs.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
       TEST_PAIR: ${{ inputs.pair }}
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -53,23 +59,56 @@ jobs:
           }
           git -C source diff --check
           git -C source diff --stat
+          rustup target add $env:TARGET
           rustc -Vv
           cargo -V
 
-      - name: Build the native x64 MSVC executable
+      - name: Build the native MSVC executable
         shell: pwsh
         working-directory: source
-        run: cargo build --locked --target x86_64-pc-windows-msvc --bin coreutils
+        run: cargo build --locked --target ${{ env.TARGET }} --bin coreutils
+
+      - name: Verify native architecture and command help
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = "source/target/$env:TARGET/debug/coreutils.exe"
+          $os = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          $expected = if ($env:TARGET -eq 'aarch64-pc-windows-msvc') { 'Arm64' } else { 'X64' }
+          $stream = [IO.File]::OpenRead((Resolve-Path $exe).Path)
+          try {
+            $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+            $machine = $pe.PEHeaders.CoffHeader.Machine.ToString()
+          } finally {
+            if ($pe) { $pe.Dispose() }
+            $stream.Dispose()
+          }
+          $cpu = if ($expected -eq 'Arm64') { 'Arm64' } else { 'Amd64' }
+          if ($os -ne $expected -or $machine -ne $cpu) { throw "Architecture mismatch ($os, $machine)" }
+          Write-Host "Verified native Windows $os and PE machine $machine"
+          $commands = @('pbpaste')
+          if ($env:TEST_PAIR -eq 'true') { $commands += 'pbcopy' }
+          foreach ($cmd in $commands) {
+            $direct = & $exe $cmd --help
+            $wrapped = & $exe --help $cmd
+            foreach ($helpText in @(($direct -join ' '), ($wrapped -join ' '))) {
+              if ($helpText -notmatch $cmd -or $helpText -notmatch 'UTF-8' -or $helpText -notmatch 'CRLF') {
+                throw "Incomplete help for $cmd"
+              }
+            }
+            Write-Host "Verified both help forms for $cmd"
+          }
 
       - name: Check text decoding
         working-directory: source
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo test --locked --target x86_64-pc-windows-msvc --bin coreutils pbpaste::tests:: -- --list |
+          cargo test --locked --target ${{ env.TARGET }} --bin coreutils pbpaste::tests:: -- --list |
             Tee-Object -Variable cases
           if (@($cases -match 'pbpaste::tests::').Count -lt 2) { throw 'Missing pbpaste tests' }
-          cargo test --locked --target x86_64-pc-windows-msvc --bin coreutils pbpaste::tests::
+          cargo test --locked --target ${{ env.TARGET }} --bin coreutils pbpaste::tests::
 
       - name: Check text encoding
         if: inputs.pair
@@ -77,16 +116,16 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo test --locked --target x86_64-pc-windows-msvc --bin coreutils pbcopy::tests:: -- --list |
+          cargo test --locked --target ${{ env.TARGET }} --bin coreutils pbcopy::tests:: -- --list |
             Tee-Object -Variable cases
           if (@($cases -match 'pbcopy::tests::').Count -lt 2) { throw 'Missing pbcopy tests' }
-          cargo test --locked --target x86_64-pc-windows-msvc --bin coreutils pbcopy::tests::
+          cargo test --locked --target ${{ env.TARGET }} --bin coreutils pbcopy::tests::
 
       - name: Test synthetic clipboard data on Windows
         shell: pwsh
-        run: python tests/test_pbpaste.py source/target/x86_64-pc-windows-msvc/debug/coreutils.exe
+        run: python tests/test_pbpaste.py source/target/${{ env.TARGET }}/debug/coreutils.exe
 
       - name: Test copy and round trips
         if: inputs.pair
         shell: pwsh
-        run: python tests/test_pbcopy.py source/target/x86_64-pc-windows-msvc/debug/coreutils.exe
+        run: python tests/test_pbcopy.py source/target/${{ env.TARGET }}/debug/coreutils.exe
