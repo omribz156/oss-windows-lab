@@ -7,6 +7,10 @@ on:
         type: choice
         options: [x64, arm64]
         default: x64
+      installer:
+        description: Test release setup, upgrade and uninstall on this disposable runner
+        type: boolean
+        default: false
       pair:
         description: Include pbcopy and round-trip tests
         type: boolean
@@ -21,6 +25,7 @@ jobs:
     timeout-minutes: 20
     env:
       TARGET: ${{ inputs.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+      BUILD_PROFILE: ${{ inputs.installer && 'release' || 'debug' }}
       TEST_PAIR: ${{ inputs.pair }}
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -64,16 +69,27 @@ jobs:
           cargo -V
 
       - name: Build the native MSVC executable
+        if: ${{ !inputs.installer }}
         shell: pwsh
         working-directory: source
         run: cargo build --locked --target ${{ env.TARGET }} --bin coreutils
+
+      - name: Build the native release using the public Microsoft release configuration
+        if: inputs.installer
+        shell: pwsh
+        working-directory: source
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup component add rust-src
+          $env:RUSTC_BOOTSTRAP = '1'
+          cargo build --locked --config .cargo/release.toml --release --target $env:TARGET --bin coreutils
 
       - name: Verify native architecture and command help
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $exe = "source/target/$env:TARGET/debug/coreutils.exe"
+          $exe = "source/target/$env:TARGET/$env:BUILD_PROFILE/coreutils.exe"
           $os = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
           $expected = if ($env:TARGET -eq 'aarch64-pc-windows-msvc') { 'Arm64' } else { 'X64' }
           $stream = [IO.File]::OpenRead((Resolve-Path $exe).Path)
@@ -123,9 +139,14 @@ jobs:
 
       - name: Test synthetic clipboard data on Windows
         shell: pwsh
-        run: python tests/test_pbpaste.py source/target/${{ env.TARGET }}/debug/coreutils.exe
+        run: python tests/test_pbpaste.py source/target/${{ env.TARGET }}/${{ env.BUILD_PROFILE }}/coreutils.exe
 
       - name: Test copy and round trips
         if: inputs.pair
         shell: pwsh
-        run: python tests/test_pbcopy.py source/target/${{ env.TARGET }}/debug/coreutils.exe
+        run: python tests/test_pbcopy.py source/target/${{ env.TARGET }}/${{ env.BUILD_PROFILE }}/coreutils.exe
+
+      - name: Verify clean installation, upgrade from a published release and uninstall
+        if: inputs.installer
+        shell: pwsh
+        run: python tests/test_installer.py
