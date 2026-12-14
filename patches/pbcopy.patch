@@ -1,0 +1,305 @@
+diff --git a/README.md b/README.md
+index b18bca3..4f56066 100644
+--- a/README.md
++++ b/README.md
+@@ -102,12 +102,20 @@ Legend: ✅ ships and works · ⚠️ ships but conflicts with a built-in · 
+ | **File permissions**  | Windows uses ACLs, not POSIX permission bits. Permission-based predicates (for example `find -perm`) may behave differently or be unavailable. |
+ | **Symbolic links**    | Reading existing symbolic links works without elevation. Creating new symbolic links requires Developer Mode ([**Settings > System > Advanced**](https://learn.microsoft.com/windows/advanced-settings)) or an elevated terminal. |
+ 
+-### Clipboard input
++### Clipboard commands
+ 
+ Use `pbpaste` to read plain text from the Windows clipboard, for example
+ `pbpaste | uniq`. It writes UTF-8, converts CRLF to LF and adds no final
+ newline. If there is no text, it writes nothing. It leaves the clipboard
+-unchanged. Rich text and named macOS pasteboards are unsupported.
++unchanged.
++
++Use `git diff --name-only | pbcopy` to put UTF-8 text on the clipboard.
++LF becomes CRLF and existing CRLF is preserved. Empty input replaces the
++clipboard with empty text, even if the previous command in a pipeline failed.
++Invalid UTF-8 and embedded NULs are rejected before the clipboard is opened.
++
++Both commands handle plain text only. Rich text and named macOS pasteboards
++are unsupported.
+ 
+ ### PowerShell Command Parsing
+ 
+diff --git a/build.rs b/build.rs
+index 81ae906..882f912 100644
+--- a/build.rs
++++ b/build.rs
+@@ -66,6 +66,7 @@ fn generate_uutils_map() {
+         "(manager::uumain, manager::uu_app)".into(),
+     ));
+ 
++    entries.push(("pbcopy".into(), "(pbcopy::uumain, pbcopy::uu_app)".into()));
+     entries.push((
+         "pbpaste".into(),
+         "(pbpaste::uumain, pbpaste::uu_app)".into(),
+diff --git a/src/clipboard.rs b/src/clipboard.rs
+new file mode 100644
+index 0000000..4d9bebf
+--- /dev/null
++++ b/src/clipboard.rs
+@@ -0,0 +1,27 @@
++// Licensed under the MIT License.
++
++use std::io;
++use std::time::Duration;
++
++use windows_sys::Win32::Foundation::HWND;
++use windows_sys::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
++
++pub fn with_clipboard<T>(owner: HWND, action: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
++    // Another application may briefly have the clipboard open.
++    let mut retries = 5;
++    // SAFETY: The caller supplies a live owner window, or NULL for reads.
++    while unsafe { OpenClipboard(owner) } == 0 {
++        if retries == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        retries -= 1;
++        std::thread::sleep(Duration::from_millis(10));
++    }
++
++    let result = action();
++    // SAFETY: This thread opened the clipboard and has released its data.
++    if unsafe { CloseClipboard() } == 0 && result.is_ok() {
++        return Err(io::Error::last_os_error());
++    }
++    result
++}
+diff --git a/src/main.rs b/src/main.rs
+index b294857..812119a 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -5,8 +5,10 @@
+ // Microsoft-authored changes, which Microsoft makes available to uutils
+ // under the uutils MIT License for upstream incorporation. See NOTICE.md.
+ 
++mod clipboard;
+ mod manager;
+ mod nthelpers;
++mod pbcopy;
+ mod pbpaste;
+ 
+ use std::borrow::Cow;
+diff --git a/src/pbcopy.rs b/src/pbcopy.rs
+new file mode 100644
+index 0000000..677261f
+--- /dev/null
++++ b/src/pbcopy.rs
+@@ -0,0 +1,158 @@
++// Licensed under the MIT License.
++
++use std::io;
++use std::ptr;
++
++use clap::Command;
++use uucore::Args;
++use uucore::error::{FromIo as _, UResult};
++use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
++use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
++use windows_sys::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
++use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
++use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
++use windows_sys::w;
++
++pub fn uu_app() -> Command {
++    Command::new("pbcopy")
++        .version(env!("CARGO_PKG_VERSION"))
++        .about("Copy UTF-8 text from standard input to the Windows clipboard")
++        .after_help("LF is converted to CRLF. Empty input replaces the clipboard with empty text.")
++}
++
++#[uucore::main(no_signals)]
++pub fn uumain<T: Args>(args: T) -> UResult<()> {
++    uucore::clap_localization::handle_clap_result_with_exit_code(uu_app(), args, 2)?;
++    let data = read_text(io::stdin().lock()).map_err_context(|| "cannot read input".to_string())?;
++    write_clipboard(&data).map_err_context(|| "cannot write clipboard".to_string())
++}
++
++fn read_text(mut input: impl io::Read) -> io::Result<Vec<u16>> {
++    let mut text = String::new();
++    input.read_to_string(&mut text)?;
++    if text.contains('\0') {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidData,
++            "input contains a NUL character",
++        ));
++    }
++
++    const CR: u16 = b'\r' as u16;
++    const LF: u16 = b'\n' as u16;
++    let mut wide = Vec::with_capacity(text.len() + 1);
++    for unit in text.encode_utf16() {
++        if unit == LF && wide.last() != Some(&CR) {
++            wide.push(CR);
++        }
++        wide.push(unit);
++    }
++    wide.push(0);
++    Ok(wide)
++}
++
++// We own the movable buffer until SetClipboardData succeeds.
++struct ClipboardData(HGLOBAL);
++
++impl Drop for ClipboardData {
++    fn drop(&mut self) {
++        // SAFETY: Only untransferred allocations reach this destructor.
++        unsafe { GlobalFree(self.0) };
++    }
++}
++
++impl ClipboardData {
++    fn new(text: &[u16]) -> io::Result<Self> {
++        // SAFETY: GHND requests movable, zero-initialized storage for the entire
++        // slice, including its terminator. Only this thread locks it.
++        unsafe {
++            let handle = GlobalAlloc(GHND, size_of_val(text));
++            if handle.is_null() {
++                return Err(io::Error::last_os_error());
++            }
++            let data = Self(handle);
++            let dest = GlobalLock(handle).cast::<u16>();
++            if dest.is_null() {
++                return Err(io::Error::last_os_error());
++            }
++            ptr::copy_nonoverlapping(text.as_ptr(), dest, text.len());
++            // The last successful unlock returns zero with NO_ERROR.
++            if GlobalUnlock(handle) != 0 {
++                return Err(io::Error::other("clipboard buffer is still locked"));
++            }
++            let error = io::Error::last_os_error();
++            if error.raw_os_error() != Some(0) {
++                return Err(error);
++            }
++            Ok(data)
++        }
++    }
++
++    fn publish(self) -> io::Result<()> {
++        // SAFETY: Called with the clipboard open and a live owner window.
++        unsafe {
++            if EmptyClipboard() == 0 || SetClipboardData(CF_UNICODETEXT.into(), self.0).is_null() {
++                return Err(io::Error::last_os_error());
++            }
++        }
++        std::mem::forget(self);
++        Ok(())
++    }
++}
++
++fn write_clipboard(text: &[u16]) -> io::Result<()> {
++    // Finish all fallible preparation before replacing the previous contents.
++    let data = ClipboardData::new(text)?;
++    // SAFETY: Use the predefined STATIC class for a message-only owner.
++    // A NULL owner would cause SetClipboardData to fail after EmptyClipboard.
++    let owner = unsafe {
++        CreateWindowExW(
++            0,
++            w!("STATIC"),
++            ptr::null(),
++            0,
++            0,
++            0,
++            0,
++            0,
++            HWND_MESSAGE,
++            ptr::null_mut(),
++            ptr::null_mut(),
++            ptr::null(),
++        )
++    };
++    if owner.is_null() {
++        return Err(io::Error::last_os_error());
++    }
++    let result = crate::clipboard::with_clipboard(owner, || data.publish());
++    // SAFETY: This thread created the window and published the data immediately.
++    unsafe { DestroyWindow(owner) };
++    result
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn unicode_and_line_endings() {
++        for (input, expected) in [
++            ("", ""),
++            ("שלום🙂\nשלום🙂", "שלום🙂\r\nשלום🙂"),
++            ("a\rb\r\nc\n\n", "a\rb\r\nc\r\n\r\n"),
++            ("a\r\r\nb\r", "a\r\r\nb\r"),
++        ] {
++            let data = read_text(input.as_bytes()).unwrap();
++            assert_eq!(data, expected.encode_utf16().chain([0]).collect::<Vec<_>>());
++        }
++    }
++
++    #[test]
++    fn reject_invalid_text() {
++        for input in [b"a\0b".as_slice(), b"a\xff"] {
++            assert_eq!(
++                read_text(input).unwrap_err().kind(),
++                io::ErrorKind::InvalidData
++            );
++        }
++    }
++}
+diff --git a/src/pbpaste.rs b/src/pbpaste.rs
+index 40c8d24..6230a90 100644
+--- a/src/pbpaste.rs
++++ b/src/pbpaste.rs
+@@ -2,14 +2,11 @@
+ 
+ use std::io::{self, Write as _};
+ use std::ptr;
+-use std::time::Duration;
+ 
+ use clap::Command;
+ use uucore::Args;
+ use uucore::error::{FromIo as _, UResult};
+-use windows_sys::Win32::System::DataExchange::{
+-    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+-};
++use windows_sys::Win32::System::DataExchange::{GetClipboardData, IsClipboardFormatAvailable};
+ use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+ use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+ 
+@@ -25,31 +22,14 @@ pub fn uumain<T: Args>(args: T) -> UResult<()> {
+     uucore::clap_localization::handle_clap_result_with_exit_code(uu_app(), args, 2)?;
+ 
+     // Release the clipboard before a slow pipe can block us.
+-    let text = read_clipboard().map_err_context(|| "cannot read clipboard".to_string())?;
++    let text = crate::clipboard::with_clipboard(ptr::null_mut(), read_open_clipboard)
++        .map_err_context(|| "cannot read clipboard".to_string())?;
+     let mut out = io::stdout().lock();
+     out.write_all(text.as_bytes())?;
+     out.flush()?;
+     Ok(())
+ }
+ 
+-fn read_clipboard() -> io::Result<String> {
+-    // Another application may briefly have the clipboard open.
+-    let mut retries = 5;
+-    // SAFETY: Reading does not require an owner window.
+-    while unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
+-        if retries == 0 {
+-            return Err(io::Error::last_os_error());
+-        }
+-        retries -= 1;
+-        std::thread::sleep(Duration::from_millis(10));
+-    }
+-
+-    let result = read_open_clipboard();
+-    // SAFETY: This thread opened the clipboard and has released its data.
+-    unsafe { CloseClipboard() };
+-    result
+-}
+-
+ fn read_open_clipboard() -> io::Result<String> {
+     let format = u32::from(CF_UNICODETEXT);
+     // SAFETY: The clipboard stays open while the system-owned handle is in use.
