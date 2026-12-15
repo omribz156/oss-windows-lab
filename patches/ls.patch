@@ -1,0 +1,94 @@
+diff --git a/src/uu/ls/src/display.rs b/src/uu/ls/src/display.rs
+index 03ecc70..19b7e18 100644
+--- a/src/uu/ls/src/display.rs
++++ b/src/uu/ls/src/display.rs
+@@ -268,8 +268,8 @@ fn display_dir_entry_size(
+         let nlink_len = display_symlink_count(md).len();
+         (
+             nlink_len,
+-            display_uname(md, config, &mut state.uid_cache).len(),
+-            display_group(md, config, &mut state.gid_cache).len(),
++            column_width(display_uname(md, config, &mut state.uid_cache)),
++            column_width(display_group(md, config, &mut state.gid_cache)),
+             size_len,
+             major_len,
+             minor_len,
+@@ -284,6 +284,15 @@ fn digits(num: u64) -> usize {
+     (num.checked_ilog10().unwrap_or(0) + 1) as usize
+ }
+
++// Owner and group names can occupy a different number of columns than bytes.
++fn column_width(name: &str) -> usize {
++    if name.is_ascii() {
++        name.len()
++    } else {
++        ansi_width(name)
++    }
++}
++
+ // A simple, performant, ExtendPad trait to add a string to a Vec<u8>, padding with spaces
+ // on the left or right, without making additional copies, or using formatting functions.
+ pub trait ExtendPad {
+@@ -301,8 +310,9 @@ impl ExtendPad for Vec<u8> {
+
+     fn extend_pad_right(&mut self, string: &str, count: usize) {
+         self.extend(string.as_bytes());
+-        if string.len() < count {
+-            self.extend(iter::repeat_n(b' ', count - string.len()));
++        let width = column_width(string);
++        if width < count {
++            self.extend(iter::repeat_n(b' ', count - width));
+         }
+     }
+ }
+@@ -1389,7 +1399,7 @@ fn calculate_padding_collection(
+             continue;
+         }
+
+-        let context_len = item.security_context(config).len();
++        let context = item.security_context(config);
+         #[cfg_attr(not(unix), allow(unused_variables))]
+         let (link_count_len, uname_len, group_len, size_len, major_len, minor_len) =
+             display_dir_entry_size(item, config, state);
+@@ -1397,7 +1407,7 @@ fn calculate_padding_collection(
+         padding_collections.uname = uname_len.max(padding_collections.uname);
+         padding_collections.group = group_len.max(padding_collections.group);
+         if config.context {
+-            padding_collections.context = context_len.max(padding_collections.context);
++            padding_collections.context = column_width(context).max(padding_collections.context);
+         }
+
+         #[cfg(not(unix))]
+@@ -1426,7 +1436,7 @@ fn calculate_padding_collection(
+                 target_os = "netbsd"
+             ))]
+             let is_acl_set = has_acl(item.path(), item.must_dereference);
+-            if context_len > 1 || is_acl_set {
++            if context.len() > 1 || is_acl_set {
+                 padding_collections.permissions = PERMISSIONS_WIDTH + 1;
+             }
+
+@@ -1454,3 +1464,23 @@ fn os_str_starts_with(haystack: &OsStr, needle: &[u8]) -> bool {
+ fn write_os_str<W: Write>(writer: &mut W, string: &OsStr) -> std::io::Result<()> {
+     writer.write_all(&os_str_as_bytes_lossy(string))
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{ExtendPad, column_width};
++
++    #[test]
++    fn pad_names_by_display_width() {
++        for (name, width, expected) in [
++            ("staff", 5, "staff"),
++            ("なし", 4, "なし "),
++            ("José", 4, "José "),
++            ("Jose\u{301}", 4, "Jose\u{301} "),
++        ] {
++            assert_eq!(column_width(name), width);
++            let mut buf = Vec::new();
++            buf.extend_pad_right(name, 5);
++            assert_eq!(buf, expected.as_bytes());
++        }
++    }
++}

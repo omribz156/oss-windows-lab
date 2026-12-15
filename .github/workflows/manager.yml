@@ -1,0 +1,82 @@
+name: PowerShell command selection and ls column widths
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch pinned Microsoft and upstream sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-Revision($dir, $url, $sha) {
+            git init $dir
+            git -C $dir config core.autocrlf false
+            git -C $dir remote add origin $url
+            git -C $dir fetch --depth 1 origin $sha
+            git -C $dir checkout --detach FETCH_HEAD
+            if ((git -C $dir rev-parse HEAD) -ne $sha) { throw 'Wrong revision' }
+          }
+          Get-Revision source https://github.com/microsoft/coreutils.git 9233b38b2f52ef579732f3b732aa46ce6710e516
+          git -C source -c core.autocrlf=false submodule update --init --recursive --depth 1
+          if ((git -C source/deps/coreutils rev-parse HEAD) -ne '1c5cd93cc1b2f59d44fb08c6161d9776a874449c') { throw 'Unexpected coreutils commit' }
+          Get-Revision upstream https://github.com/uutils/coreutils.git c0b94ae9a8f27268e9be933fccde4c20b7c828be
+          rustup target add $env:TARGET
+          rustc -Vv
+      - name: Build Microsoft release with only the manager change
+        working-directory: source
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $patch = (Resolve-Path ../patches/manager.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git apply --check $patch
+          git apply $patch
+          git diff --check
+          rustup component add rust-src
+          $env:RUSTC_BOOTSTRAP = '1'
+          cargo build --locked --config .cargo/release.toml --release --target $env:TARGET --bin coreutils
+      - name: Test installed manager and interactive command selection
+        run: python tests/test_manager.py
+      - name: Test ls widths upstream and on the Microsoft pin
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Test-Columns($dir, $file) {
+            $patch = (Resolve-Path $file).Path
+            [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+            git -C $dir apply --check $patch
+            git -C $dir apply $patch
+            git -C $dir diff --check
+            Push-Location $dir
+            try {
+              $results = cargo test --locked -p uu_ls --lib pad_names_by_display_width --target $env:TARGET
+              if (!($results -match 'test result: ok. 1 passed')) { throw 'Missing width test' }
+              Write-Output "Verified ls columns on $dir"
+            } finally { Pop-Location }
+          }
+          Test-Columns upstream patches/ls.patch
+          Test-Columns source/deps/coreutils patches/ls-pinned.patch
