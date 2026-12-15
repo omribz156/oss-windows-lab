@@ -47,7 +47,9 @@ jobs:
           Add-Experiment util-linux rev-locale
           cargo build --locked --manifest-path util-linux/Cargo.toml -p uu_rev --bin rev
           Add-Experiment diffutils diff-library
-          cargo build --locked --manifest-path diffutils/Cargo.toml --lib --bin diffutils
-          rustc --edition=2021 tests/compare_host.rs --extern diffutilslib=diffutils/target/debug/libdiffutilslib.rlib -L dependency=diffutils/target/debug/deps
+          New-Item -ItemType Directory -Force diffutils/src/bin | Out-Null
+          Copy-Item tests/compare_host.rs diffutils/src/bin/compare_host.rs
+          cargo build --locked --manifest-path diffutils/Cargo.toml --bin diffutils --bin compare_host
+          Copy-Item diffutils/target/debug/compare_host.exe compare_host.exe
       - name: Check Microsoft uniq pipeline and library calls
         run: python tests/test_text_pipeline.py
