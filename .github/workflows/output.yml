@@ -1,0 +1,60 @@
+name: Verify hexdump write errors
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check upstream writes before and after
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-Revision($dir, $url, $sha) {
+            git init $dir
+            git -C $dir config core.autocrlf false
+            git -C $dir remote add origin $url
+            git -C $dir fetch --depth 1 origin $sha
+            git -C $dir checkout --detach FETCH_HEAD
+            if ((git -C $dir rev-parse HEAD) -ne $sha) { throw 'Wrong revision' }
+          }
+          Get-Revision upstream https://github.com/uutils/util-linux.git b241d34a342aac4d10d9c631828b54a348eef609
+          function Apply-Change($dir, $name) {
+            $file = (Resolve-Path "patches/$name.patch").Path
+            [IO.File]::WriteAllText($file, [IO.File]::ReadAllText($file).Replace("`r`n", "`n"))
+            git -C $dir apply --check $file
+            git -C $dir apply $file
+            git -C $dir diff --check
+          }
+          rustup target add $env:TARGET
+          rustc -Vv
+          $bin = "upstream/target/$env:TARGET/debug/hexdump.exe"
+          cargo build --locked --manifest-path upstream/Cargo.toml --target $env:TARGET -p uu_hexdump
+          Copy-Item $bin before.exe
+          Apply-Change upstream hex-output
+          cargo build --locked --manifest-path upstream/Cargo.toml --target $env:TARGET -p uu_hexdump
+          python tests/test_output.py before.exe $bin
+          cargo test --locked --manifest-path upstream/Cargo.toml --target $env:TARGET -p uu_hexdump --lib
+          Apply-Change upstream hexdump
+          cargo test --locked --manifest-path upstream/Cargo.toml --target $env:TARGET --no-default-features --features hexdump --test tests -- test_hexdump::
