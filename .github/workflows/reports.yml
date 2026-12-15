@@ -21,3 +21,8 @@ jobs:
           persist-credentials: false
       - name: Check published Microsoft release
         run: python tests/test_reported_paths.py
+      - name: Check the release help usage lines
+        env:
+          NO_COLOR: '1'
+          LANG: en_US.UTF-8
+        run: python tests/test_toolkit.py released-help

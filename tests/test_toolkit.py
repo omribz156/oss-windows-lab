@@ -94,9 +94,10 @@ if __name__ == "__main__":
                 direct = subprocess.check_output([exe, name, "--help"], timeout=15)
                 for flag in ("-h", "--help"):
                     alternate = subprocess.check_output([exe, flag, name], timeout=15)
-                    print("Release", name, flag, "equal", direct == alternate,
-                          "wrong usage", (b" " + flag.encode() + b" ") in alternate and
-                          (b" " + name.encode() + b" ") in direct, flush=True)
+                    require(direct == alternate, f"Release help differs for {name} {flag}")
+                first = next(line for line in direct.splitlines() if line.startswith(b"Usage:"))
+                require(first.split()[1] == name.encode(), f"Unexpected usage name for {name}")
+                print(f"Verified release usage and both help flags for {name}", flush=True)
     elif len(sys.argv) == 3 and sys.argv[1] in ("before", "after"):
         upstream(*sys.argv[1:])
     else:
