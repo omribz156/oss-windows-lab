@@ -1,0 +1,53 @@
+name: Windows text pipeline experiments
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: C
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build pinned baseline and test adapters
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-PinnedSource($repo, $pin) {
+            git init $repo
+            git -C $repo config core.autocrlf false
+            git -C $repo fetch --depth=1 "https://github.com/uutils/$repo.git" $pin
+            git -C $repo checkout --detach FETCH_HEAD
+            if ((git -C $repo rev-parse HEAD) -ne $pin) { throw 'Wrong revision' }
+          }
+          function Add-Experiment($repo, $name) {
+            $patch = (Resolve-Path "patches/$name.patch").Path
+            [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+            git -C $repo apply --check $patch
+            git -C $repo apply $patch
+            git -C $repo diff --check
+          }
+          rustc -Vv
+          Get-PinnedSource util-linux b241d34a342aac4d10d9c631828b54a348eef609
+          Get-PinnedSource diffutils 74864b785f761eb8d99c4e14fafd227dcb08424a
+          cargo build --locked --manifest-path util-linux/Cargo.toml -p uu_rev --bin rev
+          Copy-Item util-linux/target/debug/rev.exe baseline.exe
+          Add-Experiment util-linux rev-locale
+          cargo build --locked --manifest-path util-linux/Cargo.toml -p uu_rev --bin rev
+          Add-Experiment diffutils diff-library
+          cargo build --locked --manifest-path diffutils/Cargo.toml --lib --bin diffutils
+          rustc --edition=2021 tests/compare_host.rs --extern diffutilslib=diffutils/target/debug/libdiffutilslib.rlib -L dependency=diffutils/target/debug/deps
+      - name: Check Microsoft uniq pipeline and library calls
+        run: python tests/test_text_pipeline.py

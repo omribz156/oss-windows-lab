@@ -1,0 +1,62 @@
+diff --git a/src/uu/rev/Cargo.toml b/src/uu/rev/Cargo.toml
+index bc57017..7da644f 100644
+--- a/src/uu/rev/Cargo.toml
++++ b/src/uu/rev/Cargo.toml
+@@ -6,7 +6,7 @@ edition = "2021"
+ # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+ [dependencies]
+-uucore = { workspace = true }
++uucore = { workspace = true, features = ["i18n-common"] }
+ clap = { workspace = true }
+
+ [lib]
+diff --git a/src/uu/rev/src/rev.rs b/src/uu/rev/src/rev.rs
+index 68abbb7..b1280c7 100644
+--- a/src/uu/rev/src/rev.rs
++++ b/src/uu/rev/src/rev.rs
+@@ -5,8 +5,8 @@
+
+ use clap::{crate_version, Command};
+ use clap::{Arg, ArgAction};
+-use std::env;
+ use std::io::{BufRead, BufReader, Read, Write};
++use uucore::i18n::{get_ctype_encoding, UEncoding};
+ use uucore::{error::UResult, format_usage};
+
+ const ABOUT: &str = "Reverse lines characterwise.";
+@@ -49,19 +49,25 @@ fn rev_stream(stream: impl Read, sep: u8) -> std::io::Result<()> {
+     let mut stdout = std::io::stdout().lock();
+     let mut stream = BufReader::new(stream);
+     let mut buf = Vec::with_capacity(4096);
++    let utf8 = get_ctype_encoding() == UEncoding::Utf8;
+     loop {
+         buf.clear();
+-        stream.read_until(sep, &mut buf)?;
+-        if buf.last().copied() == Some(sep) {
+-            buf.pop();
+-            buf.reverse();
+-            buf.push(sep);
+-            stdout.write_all(&buf)?;
+-        } else {
+-            buf.reverse();
+-            stdout.write_all(&buf)?;
++        let len = stream.read_until(sep, &mut buf)?;
++        if len == 0 {
+             break;
+         }
++        let end = len - usize::from(buf.last() == Some(&sep));
++        let record = &mut buf[..end];
++        if utf8 && !record.is_ascii() {
++            if let Ok(text) = std::str::from_utf8(record) {
++                let reversed: String = text.chars().rev().collect();
++                record.copy_from_slice(reversed.as_bytes());
++                stdout.write_all(&buf)?;
++                continue;
++            }
++        }
++        record.reverse();
++        stdout.write_all(&buf)?;
+     }
+     Ok(())
+ }

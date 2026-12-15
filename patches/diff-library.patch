@@ -1,0 +1,81 @@
+diff --git a/src/cmp.rs b/src/cmp.rs
+index 4dfc66d..7729d08 100644
+--- a/src/cmp.rs
++++ b/src/cmp.rs
+@@ -4,7 +4,6 @@
+ // files that was distributed with this source code.
+
+ use crate::utils::{format_failure_to_read_input_file, is_posix_locale};
+-use std::env::ArgsOs;
+ use std::ffi::OsString;
+ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+ use std::iter::Peekable;
+@@ -472,7 +471,7 @@ fn count_newlines(buf: &[u8]) -> u64 {
+ //     An exit status of 0 means no differences were found,
+ //     1 means some differences were found,
+ //     and 2 means trouble.
+-pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
++pub fn main<I: Iterator<Item = OsString>>(opts: Peekable<I>) -> ExitCode {
+     let params = match parse_params(opts) {
+         Ok(param) => param,
+         Err(e) => {
+diff --git a/src/diff.rs b/src/diff.rs
+index 7604d3b..1ba105e 100644
+--- a/src/diff.rs
++++ b/src/diff.rs
+@@ -7,7 +7,6 @@ use crate::color::{colorize, ColorWhen, Palette, PaletteError};
+ use crate::params::{parse_params, Format, MissingFile, Params};
+ use crate::utils::report_failure_to_read_input_file;
+ use crate::{context_diff, dir_diff, ed_diff, ifdef_diff, normal_diff, side_diff, unified_diff};
+-use std::env::ArgsOs;
+ use std::ffi::OsString;
+ use std::fs;
+ use std::io::{self, stdout, IsTerminal, Read, Write};
+@@ -39,7 +38,7 @@ impl From<Outcome> for ExitCode {
+     }
+ }
+
+-pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
++pub fn main<I: Iterator<Item = OsString>>(opts: Peekable<I>) -> ExitCode {
+     let (mut params, option_args) = match parse_params(opts) {
+         Ok(parsed) => parsed,
+         Err(error) => {
+diff --git a/src/lib.rs b/src/lib.rs
+index a06100c..0568484 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,6 +2,8 @@ pub mod bre;
+ pub mod cmp;
+ pub mod color;
+ pub mod context_diff;
++pub mod diff;
++mod dir_diff;
+ pub mod ed_diff;
+ pub mod ifdef_diff;
+ pub mod macros;
+diff --git a/src/main.rs b/src/main.rs
+index f4017b5..e49eca7 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -11,20 +11,7 @@ use std::{
+     process::ExitCode,
+ };
+
+-mod bre;
+-mod cmp;
+-mod color;
+-mod context_diff;
+-mod diff;
+-mod dir_diff;
+-mod ed_diff;
+-mod ifdef_diff;
+-mod macros;
+-mod normal_diff;
+-mod params;
+-mod side_diff;
+-mod unified_diff;
+-mod utils;
++use diffutilslib::{cmp, diff};
+
+ /// # Panics
+ /// Panics if the binary path cannot be determined
