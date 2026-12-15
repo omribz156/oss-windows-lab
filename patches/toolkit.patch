@@ -1,0 +1,106 @@
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index 30951f1..901f0d5 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -17,6 +17,8 @@ The bulk of the implementation lives in `deps/`:
+
+ * `deps/coreutils`: fork of [uutils/coreutils](https://github.com/uutils/coreutils),
+   the Rust reimplementation of GNU coreutils, with Windows-patches pending upstreaming.
++* `deps/util-linux`: [uutils/util-linux](https://github.com/uutils/util-linux),
++  providing `hexdump` and `rev`.
+ * `deps/findutils`: [uutils/findutils](https://github.com/uutils/findutils),
+   providing `find` and `xargs`.
+ * `deps/grep`: fork of [uutils/grep](https://github.com/uutils/grep),
+diff --git a/Cargo.lock b/Cargo.lock
+index 30290ee..20891ea 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -412,6 +412,7 @@ dependencies = [
+  "uu_fold",
+  "uu_grep",
+  "uu_head",
++ "uu_hexdump",
+  "uu_hostname",
+  "uu_join",
+  "uu_link",
+@@ -434,6 +435,7 @@ dependencies = [
+  "uu_pwd",
+  "uu_readlink",
+  "uu_realpath",
++ "uu_rev",
+  "uu_rm",
+  "uu_rmdir",
+  "uu_seq",
+@@ -2840,6 +2842,14 @@ dependencies = [
+  "uucore 0.11.0",
+ ]
+
++[[package]]
++name = "uu_hexdump"
++version = "0.0.1"
++dependencies = [
++ "clap",
++ "uucore 0.11.0",
++]
++
+ [[package]]
+ name = "uu_hostname"
+ version = "0.11.0"
+@@ -3082,6 +3092,14 @@ dependencies = [
+  "uucore 0.11.0",
+ ]
+
++[[package]]
++name = "uu_rev"
++version = "0.0.1"
++dependencies = [
++ "clap",
++ "uucore 0.11.0",
++]
++
+ [[package]]
+ name = "uu_rm"
+ version = "0.11.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 65f20a9..4ea9c8a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -125,6 +125,8 @@ stat = { package = "uu_stat", path = "deps/coreutils/src/uu/stat" }
+ uptime = { package = "uu_uptime", path = "deps/coreutils/src/uu/uptime" }
+
+ # Extras for our version
++hexdump = { package = "uu_hexdump", path = "deps/util-linux/src/uu/hexdump" }
++rev = { package = "uu_rev", path = "deps/util-linux/src/uu/rev" }
+ findutils = { package = "findutils", path = "deps/findutils" }
+ grep = { package = "uu_grep", path = "deps/grep" }
+ ntfind = { package = "find", path = "deps/ntfind" }
+diff --git a/README.md b/README.md
+index 568058b..26e58c4 100644
+--- a/README.md
++++ b/README.md
+@@ -15,7 +15,8 @@
+ ---
+
+ A Microsoft-maintained build of [uutils/coreutils](https://github.com/uutils/coreutils),
+-[findutils](https://github.com/uutils/findutils), and [grep](https://github.com/uutils/grep) packaged as a
++[findutils](https://github.com/uutils/findutils), [grep](https://github.com/uutils/grep),
++and [util-linux](https://github.com/uutils/util-linux) packaged as a
+ single multi-call binary for Windows. The goal is to make moving between Linux, macOS, WSL,
+ containers, and Windows frictionless: the same commands, flags, and pipelines work the same
+ way, so existing scripts carry over without translation.
+@@ -102,6 +103,15 @@ Legend: ✅ ships and works · ⚠️ ships but conflicts with a built-in ·
+ | **File permissions**  | Windows uses ACLs, not POSIX permission bits. Permission-based predicates (for example `find -perm`) may behave differently or be unavailable. |
+ | **Symbolic links**    | Reading existing symbolic links works without elevation. Creating new symbolic links requires Developer Mode ([**Settings > System > Advanced**](https://learn.microsoft.com/windows/advanced-settings)) or an elevated terminal. |
+
++### Inspecting text and binary files
++
++Use `rev names.txt` to reverse each line. Windows CRLF endings stay at the end
++of the line. Use `rev -0` for NUL-separated records. In a UTF-8 locale, valid
++text reverses by Unicode scalar value. Combining marks can move.
++
++Use `hexdump -C -n 64 sample.bin` to display the first 64 bytes in hex and ASCII.
++Both commands also read standard input when you omit the file name.
++
+ ### PowerShell Command Parsing
+
+ The installer integrates itself with interactive PowerShell sessions via `PSReadLine`.

@@ -73,7 +73,7 @@ def scenarios(root, command):
             check(["-n", "1", "bytes1", "bytes2"], 0)
 
 
-def main():
+def exercise(names, verify, probe):
     require(sys.platform == "win32" and os.getenv("GITHUB_ACTIONS") == "true"
             and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch", "Hosted Windows only")
@@ -102,11 +102,11 @@ def main():
         tree = work / ("tree" + i)
         tree.mkdir()
         (tree / "item").write_text(i, encoding="ascii")
-    scenarios(work, lambda name: [binary, name])
-    for name in ("diff", "cmp"):
+    verify(work, lambda name: [binary, name])
+    for name in names:
         text = run("multicall help", [binary, "--help", name], cwd=work)
         require(text == run("direct help", [binary, name, "--help"], cwd=work), "Help differs")
-    print("Verified both dispatch help routes and 18 multicall comparisons", flush=True)
+    print("Verified both dispatch help routes and multicall checks", flush=True)
     compiler = work / "compiler"
     old = work / "baseline.exe"
     candidate = work / "candidate.exe"
@@ -127,20 +127,22 @@ def main():
 
     exe = app / "coreutils.exe"
     manager = app / "bin/coreutils-manager.exe"
+    first_name, second_name = names
+    additions = {n.encode() for n in names}
     for upgrade in (False, True):
         try:
             if upgrade:
                 install(old, RELEASE)
                 previous = set(run("baseline", [exe, "--list"]).splitlines())
-                require(not previous & {b"diff", b"cmp"}, "Recheck release")
+                require(not previous & additions, "Recheck release")
             install(candidate, version)
             require(digest(exe) == digest(binary), "Unexpected binary")
             current = set(run("list", [exe, "--list"]).splitlines())
             if upgrade:
-                require(current == previous | {b"cmp", b"diff"}, "Unexpected inventory change")
+                require(current == previous | additions, "Unexpected inventory change")
             require(profile_text().count(marker) == 2, "Profile section count")
             env = fresh_env()
-            for name in ("diff", "cmp"):
+            for name in names:
                 link = app / "bin" / (name + ".exe")
                 wrapper = app / "cmd" / (name + ".cmd")
                 require(link.samefile(exe) and wrapper.samefile(exe), "Wrong hard links")
@@ -148,15 +150,15 @@ def main():
                 cmd = [os.environ["COMSPEC"], "/d", "/c", name + ".exe", "--help"]
                 require(run("CMD help", cmd, cwd=work, env=env) == run("installed help", [link, "--help"]),
                         "CMD command collision")
-            scenarios(work, lambda name: [app / "bin" / (name + ".exe")])
-            run("installed PowerShell", shell + ["-Command", PROBE], cwd=work, env=env)
-            run("disable", [manager, "disable", "diff"], cwd=work)
-            require(not (app / "bin/diff.exe").exists() and not (app / "cmd/diff.cmd").exists()
-                    and "'diff'" not in profile_text() and (app / "bin/cmp.exe").samefile(exe),
+            verify(work, lambda name: [app / "bin" / (name + ".exe")])
+            run("installed PowerShell", shell + ["-Command", probe], cwd=work, env=env)
+            run("disable", [manager, "disable", first_name], cwd=work)
+            require(not (app / f"bin/{first_name}.exe").exists() and not (app / f"cmd/{first_name}.cmd").exists()
+                    and f"'{first_name}'" not in profile_text() and (app / f"bin/{second_name}.exe").samefile(exe),
                     "Partial disable")
-            run("enable", [manager, "enable", "diff"], cwd=work)
-            require((app / "bin/diff.exe").samefile(exe) and "'diff'" in profile_text(), "Restore")
-            print(f"Verified upgrade={upgrade} links, 18 cases, CMD, PowerShell alias and manager", flush=True)
+            run("enable", [manager, "enable", first_name], cwd=work)
+            require((app / f"bin/{first_name}.exe").samefile(exe) and f"'{first_name}'" in profile_text(), "Restore")
+            print(f"Verified upgrade={upgrade} links, CLI, CMD, PowerShell and manager", flush=True)
         finally:
             if app.exists() and registry(UNINSTALL):
                 [setup] = list(app.glob("unins*.exe"))
@@ -171,4 +173,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    exercise(("diff", "cmp"), scenarios, PROBE)

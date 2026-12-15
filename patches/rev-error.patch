@@ -1,0 +1,32 @@
+diff --git a/src/uu/rev/src/rev.rs b/src/uu/rev/src/rev.rs
+index 68abbb7..5802eb6 100644
+--- a/src/uu/rev/src/rev.rs
++++ b/src/uu/rev/src/rev.rs
+@@ -39,7 +39,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+         }
+     } else {
+         let stdin = std::io::stdin().lock();
+-        let _ = rev_stream(stdin, sep);
++        rev_stream(stdin, sep)?;
+     }
+
+     Ok(())
+diff --git a/tests/by-util/test_rev.rs b/tests/by-util/test_rev.rs
+index f322a3f..6659199 100644
+--- a/tests/by-util/test_rev.rs
++++ b/tests/by-util/test_rev.rs
+@@ -80,3 +80,14 @@ fn test_non_existing_and_existing_file() {
+         .stderr_contains("cannot open non_existing_file: No such file or directory")
+         .stdout_is("A elif");
+ }
++
++#[test]
++#[cfg(unix)]
++fn test_stdin_read_error() {
++    let (at, mut ucmd) = at_and_ucmd!();
++    ucmd.set_stdin(std::fs::File::open(at.plus(".")).unwrap())
++        .fails()
++        .code_is(1)
++        .no_stdout()
++        .stderr_contains("rev:");
++}

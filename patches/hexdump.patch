@@ -1,0 +1,208 @@
+diff --git a/src/uu/hexdump/src/hexdump.rs b/src/uu/hexdump/src/hexdump.rs
+index 4bae198..513d811 100644
+--- a/src/uu/hexdump/src/hexdump.rs
++++ b/src/uu/hexdump/src/hexdump.rs
+@@ -14,6 +14,8 @@ use uucore::{
+     parser::parse_size,
+ };
+
++const STDIN_NAME: &str = if cfg!(windows) { "stdin" } else { "/dev/stdin" };
++
+ struct ChainedFileReader {
+     file_paths: Vec<String>,
+     /// No file was given, so the input is stdin
+@@ -28,8 +30,7 @@ impl ChainedFileReader {
+     fn new(file_paths: Option<Vec<String>>, length_limit: Option<u64>) -> Self {
+         Self {
+             reads_stdin: file_paths.is_none(),
+-            // TODO: /dev/stdin doesn't work on Windows
+-            file_paths: file_paths.unwrap_or_else(|| vec!["/dev/stdin".to_string()]),
++            file_paths: file_paths.unwrap_or_else(|| vec![STDIN_NAME.to_string()]),
+             current_file: None,
+             current_file_index: 0,
+             remaining_bytes: length_limit,
+@@ -37,6 +38,20 @@ impl ChainedFileReader {
+         }
+     }
+
++    fn open_input(&self, path: &str) -> std::io::Result<File> {
++        // Windows has no /dev/stdin. Duplicate the handle so dropping the reader
++        // does not close the process's standard input.
++        #[cfg(windows)]
++        if self.reads_stdin {
++            use std::os::windows::io::AsHandle;
++            return std::io::stdin()
++                .as_handle()
++                .try_clone_to_owned()
++                .map(File::from);
++        }
++        File::open(path)
++    }
++
+     fn ensure_current_file(&mut self) -> bool {
+         if self.current_file.is_some() {
+             return true;
+@@ -44,7 +59,7 @@ impl ChainedFileReader {
+
+         while self.current_file_index < self.file_paths.len() {
+             let file_path = &self.file_paths[self.current_file_index];
+-            match File::open(file_path) {
++            match self.open_input(file_path) {
+                 Ok(file) => {
+                     self.current_file = Some(BufReader::new(file));
+                     return true;
+@@ -173,7 +188,7 @@ impl ChainedFileReader {
+ }
+
+ const ABOUT: &str = "Display file contents in hexadecimal, decimal, octal, or ascii";
+-const USAGE: &str = "{} [options] <file>...";
++const USAGE: &str = "{} [options] [file ...]";
+
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ enum DisplayFormat {
+@@ -480,7 +495,7 @@ pub fn uu_app() -> Command {
+         )
+         .arg(
+             Arg::new("files")
+-                .help("input files")
++                .help("input files (default: standard input)")
+                 .action(ArgAction::Append)
+                 .num_args(0..),
+         )
+diff --git a/tests/by-util/test_hexdump.rs b/tests/by-util/test_hexdump.rs
+index cebaa60..9cd146e 100644
+--- a/tests/by-util/test_hexdump.rs
++++ b/tests/by-util/test_hexdump.rs
+@@ -11,13 +11,11 @@ fn test_invalid_arg() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_empty_input() {
+     new_ucmd!().pipe_in("").succeeds().stdout_is("");
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_default_format() {
+     new_ucmd!()
+         .pipe_in("ABCD")
+@@ -31,7 +29,6 @@ fn test_hexdump_default_format() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_canonical_format() {
+     new_ucmd!()
+         .arg("-C")
+@@ -43,7 +40,6 @@ fn test_hexdump_canonical_format() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_one_byte_char() {
+     let input = b"Hello \t\n\0\x07\x08\x0B\x0C\r\x80\xFF";
+     let expected = [
+@@ -59,7 +55,6 @@ fn test_hexdump_one_byte_char() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_one_byte_octal() {
+     new_ucmd!().arg("-b").pipe_in("ABC").succeeds().stdout_is(
+         "0000000 101 102 103                                                    \n0000003\n",
+@@ -67,7 +62,6 @@ fn test_hexdump_one_byte_octal() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_one_byte_hex() {
+     new_ucmd!().arg("-X").pipe_in("ABC").succeeds().stdout_is(
+         "0000000  41  42  43                                                    \n0000003\n",
+@@ -75,7 +69,6 @@ fn test_hexdump_one_byte_hex() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_two_bytes_hex() {
+     new_ucmd!().arg("-x").pipe_in("ABCD").succeeds().stdout_is(
+         "0000000    4241    4443                                                \n0000004\n",
+@@ -87,7 +80,6 @@ fn test_hexdump_two_bytes_hex() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_two_bytes_decimal() {
+     new_ucmd!().arg("-d").pipe_in("ABCD").succeeds().stdout_is(
+         "0000000   16961   17475                                                \n0000004\n",
+@@ -99,7 +91,6 @@ fn test_hexdump_two_bytes_decimal() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_two_bytes_octal() {
+     new_ucmd!().arg("-o").pipe_in("ABCD").succeeds().stdout_is(
+         "0000000  041101  042103                                                \n0000004\n",
+@@ -111,7 +102,6 @@ fn test_hexdump_two_bytes_octal() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_multiple_formats() {
+     let expected = [
+         "00000000  41 42                                             |AB|\n",
+@@ -128,7 +118,6 @@ fn test_hexdump_multiple_formats() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_squeezing() {
+     let input = [
+         "AAAAAAAAAAAAAAAA",
+@@ -164,6 +153,30 @@ fn test_hexdump_squeezing() {
+         .stdout_is(expected_with_squeezing.join(""));
+ }
+
++#[test]
++fn test_hexdump_redirected_stdin() {
++    let scene = TestScenario::new("hexdump");
++    scene.fixtures.write("stdin", "ABCDEF");
++    scene
++        .ucmd()
++        .args(&["-C", "-s", "2", "-n", "3"])
++        .set_stdin(std::fs::File::open(scene.fixtures.plus("stdin")).unwrap())
++        .succeeds()
++        .stdout_only(
++            "00000002  43 44 45                                          |CDE|\n00000005\n",
++        );
++
++    // An explicit file named stdin must still be opened by name.
++    scene
++        .ucmd()
++        .args(&["-C", "stdin"])
++        .pipe_in("other data")
++        .succeeds()
++        .stdout_only(
++            "00000000  41 42 43 44 45 46                                 |ABCDEF|\n00000006\n",
++        );
++}
++
+ #[test]
+ fn test_hexdump_multiple_files() {
+     let scene = TestScenario::new("hexdump");
+@@ -271,7 +284,6 @@ fn test_hexdump_all_files_nonexistent() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_size_and_length_suffixes() {
+     new_ucmd!()
+         .args(&["-n", "1K"])
+@@ -357,7 +369,6 @@ fn test_hexdump_skip_device() {
+ }
+
+ #[test]
+-#[cfg(unix)]
+ fn test_hexdump_skip_beyond_file() {
+     new_ucmd!()
+         .args(&["-C", "-s", "100"])
