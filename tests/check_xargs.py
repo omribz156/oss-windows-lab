@@ -68,6 +68,10 @@ if __name__ == "__main__":
             print(f"Microsoft {RELEASE} {arch} verified by SHA256 and PE type")
             inventory(exe, root)
             check([exe, "xargs"], phase)
+    elif len(sys.argv) == 3:
+        exe = Path(sys.argv[2]).resolve(strict=True)
+        pe(exe, machine)
+        check([exe, "xargs"], phase)
     else:
         exe = Path("source/target/debug/xargs.exe").resolve()
         pe(exe, machine)

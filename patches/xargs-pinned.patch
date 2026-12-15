@@ -1,0 +1,64 @@
+diff --git a/src/xargs/mod.rs b/src/xargs/mod.rs
+index 4dbce3a..638c43b 100644
+--- a/src/xargs/mod.rs
++++ b/src/xargs/mod.rs
+@@ -10,7 +10,7 @@ use std::{
+     ffi::{OsStr, OsString},
+     fmt::Display,
+     fs,
+-    io::{self, BufRead, BufReader, Read},
++    io::{self, BufRead, BufReader, Read, Write},
+     process::{Command, Stdio},
+ };
+
+@@ -461,7 +461,7 @@ impl CommandBuilder<'_> {
+         Ok(())
+     }
+
+-    fn execute(self) -> Result<CommandResult, CommandExecutionError> {
++    fn execute(self) -> Result<CommandResult, XargsError> {
+         let (entry_point, initial_args): (&OsStr, &[OsString]) = match &self.options.action {
+             ExecAction::Command(args) => (&args[0], &args[1..]),
+             ExecAction::Echo => (OsStr::new("echo"), &[]),
+@@ -502,7 +502,7 @@ impl CommandBuilder<'_> {
+             eprintln!("{command:?}");
+         }
+
+-        match &self.options.action {
++        let result = match &self.options.action {
+             ExecAction::Command(_) => match command.status() {
+                 Ok(status) => {
+                     if status.success() {
+@@ -534,17 +534,19 @@ impl CommandBuilder<'_> {
+                 Err(e) => Err(CommandExecutionError::CannotRun(e)),
+             },
+             ExecAction::Echo => {
+-                println!(
++                writeln!(
++                    io::stdout(),
+                     "{}",
+                     self.extra_args
+                         .iter()
+                         .map(|arg| arg.to_string_lossy())
+                         .collect::<Vec<_>>()
+                         .join(" ")
+-                );
++                )?;
+                 Ok(CommandResult::Success)
+             }
+-        }
++        };
++        result.map_err(XargsError::from)
+     }
+ }
+
+@@ -1121,8 +1123,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
+         Ok(m) => m,
+         Err(e) => match e.kind() {
+             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+-                // The help/version text already has a newline, so use `print!` here, not `println!`
+-                print!("{e}");
++                write!(io::stdout(), "{e}")?;
+
+                 return Ok(CommandResult::Success);
+             }

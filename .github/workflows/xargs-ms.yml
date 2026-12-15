@@ -1,0 +1,58 @@
+name: Check xargs in Microsoft Coreutils
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  xargs:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      LANG: C
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check original Microsoft build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '9233b38b2f52ef579732f3b732aa46ce6710e516'
+          $pin = 'd6ae4f9889001bfcdbf1c3a24b0c92798ea1efae'
+          git init source
+          cd source
+          git remote add origin https://github.com/microsoft/coreutils.git
+          git fetch --depth 1 origin $base
+          git checkout --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne $base) { throw 'Unexpected Microsoft commit' }
+          git -c core.autocrlf=false submodule update --init --recursive --depth 1
+          if ((git -C deps/findutils rev-parse HEAD) -ne $pin) { throw 'Unexpected findutils commit' }
+          rustup target add $env:TARGET
+          rustc -Vv
+          cargo build --locked --target $env:TARGET --bin coreutils
+          python ../tests/check_xargs.py before target/$env:TARGET/debug/coreutils.exe
+      - name: Rebuild with the xargs output fix on the Microsoft pin
+        working-directory: source
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $patch = (Resolve-Path ../patches/xargs-pinned.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git -C deps/findutils apply --check $patch
+          git -C deps/findutils apply $patch
+          git -C deps/findutils diff --check
+          cargo build --locked --target $env:TARGET --bin coreutils
+          python ../tests/check_xargs.py after target/$env:TARGET/debug/coreutils.exe
