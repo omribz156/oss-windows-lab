@@ -28,3 +28,5 @@ jobs:
           $PSVersionTable.PSVersion.ToString()
       - name: Check unmarked profiles and command lines against released utilities
         run: python tests/test_shell.py
+      - name: Check MSVC lookup with the released installer
+        run: python tests/test_link.py
