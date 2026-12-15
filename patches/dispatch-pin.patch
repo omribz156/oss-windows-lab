@@ -1,0 +1,61 @@
+diff --git a/src/uucore/src/lib/lib.rs b/src/uucore/src/lib/lib.rs
+index f75ab2c..6f8e07b 100644
+--- a/src/uucore/src/lib/lib.rs
++++ b/src/uucore/src/lib/lib.rs
+@@ -372,9 +372,20 @@ static ARGV: LazyLock<Vec<OsString>> = LazyLock::new(|| wild::args_os().collect(
+ #[cfg(not(windows))]
+ static ARGV: LazyLock<Vec<OsString>> = LazyLock::new(|| std::env::args_os().collect());
+
++// Some multicall dispatchers also accept `binary --help utility`.
++fn utility_index(args: &[OsString], multicall: bool) -> usize {
++    if !multicall || args.len() < 2 {
++        return 0;
++    }
++    if args.len() > 2 && (args[1] == "--help" || args[1] == "-h") {
++        return 2;
++    }
++    1
++}
++
+ static UTIL_NAME: LazyLock<String> = LazyLock::new(|| {
+-    let base_index = usize::from(get_utility_is_second_arg());
+-    let is_man = usize::from(ARGV[base_index].eq("manpage"));
++    let base_index = utility_index(&ARGV, get_utility_is_second_arg());
++    let is_man = usize::from(base_index + 1 < ARGV.len() && ARGV[base_index].eq("manpage"));
+     let argv_index = base_index + is_man;
+
+     // Strip directory path to show only utility name
+@@ -393,9 +404,9 @@ pub fn util_name() -> &'static str {
+ }
+
+ static EXECUTION_PHRASE: LazyLock<String> = LazyLock::new(|| {
+-    if get_utility_is_second_arg() {
+-        ARGV.iter()
+-            .take(2)
++    if get_utility_is_second_arg() && ARGV.len() > 1 {
++        [&ARGV[0], &ARGV[utility_index(&ARGV, true)]]
++            .into_iter()
+             .map(|os_str| os_str.to_string_lossy().into_owned())
+             .collect::<Vec<_>>()
+             .join(" ")
+@@ -787,6 +798,20 @@ mod tests {
+         assert!(lines.next().is_none());
+     }
+
++    #[test]
++    fn test_utility_index() {
++        for (args, multicall, expected) in [
++            (vec!["rev", "--help", "file"], false, 0),
++            (vec!["util-linux", "rev", "--help"], true, 1),
++            (vec!["util-linux", "--help", "rev"], true, 2),
++            (vec!["util-linux", "-h", "rev"], true, 2),
++            (vec!["util-linux", "--help"], true, 1),
++        ] {
++            let args: Vec<_> = args.into_iter().map(std::ffi::OsString::from).collect();
++            assert_eq!(super::utility_index(&args, multicall), expected);
++        }
++    }
++
+     #[test]
+     fn test_format_usage() {
+         assert_eq!(format_usage("expr EXPRESSION"), "expr EXPRESSION");

@@ -52,6 +52,7 @@ jobs:
           }
           rustup target add $env:TARGET
           rustc -Vv
+          python tests/test_toolkit.py released-help
           $up = "source/deps/util-linux"
           $manifest = "$up/Cargo.toml"
           $bin = "$up/target/$env:TARGET/debug"
@@ -64,6 +65,7 @@ jobs:
           cargo test --locked --manifest-path $manifest --target $env:TARGET --no-default-features --features rev,hexdump --test tests -- test_rev:: test_hexdump::
           git -C $up apply --reverse (Resolve-Path patches/rev-error.patch).Path
           Apply-Change $up util-host
+          Apply-Change source/deps/coreutils dispatch-pin
           Apply-Change source toolkit
       - name: Build the combined release binary
         working-directory: source

@@ -109,9 +109,10 @@ def exercise(names, verify, probe):
         tree.mkdir()
         (tree / "item").write_text(i, encoding="ascii")
     verify(work, lambda name: [binary, name])
-    for name in names:
+    for name in (*names, "cat", "head", "ls") if "rev" in names else names:
         text = run("multicall help", [binary, "--help", name], cwd=work)
-        require(text == run("direct help", [binary, name, "--help"], cwd=work), "Help differs")
+        require(text == run("direct help", [binary, name, "--help"], cwd=work), f"Help differs for {name}")
+        require(text == run("short help", [binary, "-h", name], cwd=work), f"Short help differs for {name}")
     print("Verified both dispatch help routes and multicall checks", flush=True)
     compiler = work / "compiler"
     old = work / "baseline.exe"
@@ -154,8 +155,11 @@ def exercise(names, verify, probe):
                 require(link.samefile(exe) and wrapper.samefile(exe), "Wrong hard links")
                 require(name in registered(), "Profile registration")
                 cmd = [os.environ["COMSPEC"], "/d", "/c", name + ".exe", "--help"]
-                require(run("CMD help", cmd, cwd=work, env=env) == run("installed help", [link, "--help"]),
-                        "CMD command collision")
+                cmd_help = run("CMD help", cmd, cwd=work, env=env)
+                direct = run("installed help", [link, "--help"])
+                # uucore includes argv[0] in usage. CMD can pass a bare executable name.
+                require(name.encode() in cmd_help and cmd_help.replace(bytes(link), link.name.encode()) ==
+                        direct.replace(bytes(link), link.name.encode()), f"CMD command collision for {name}")
             verify(work, lambda name: [app / "bin" / (name + ".exe")])
             run("installed PowerShell", shell + ["-Command", probe], cwd=work, env=env)
             run("disable", [manager, "disable", first_name], cwd=work)

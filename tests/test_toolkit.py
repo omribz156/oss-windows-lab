@@ -6,6 +6,8 @@ import sys
 
 from test_compare_install import exercise
 from test_installer import require
+from test_mktemp import ARCH, microsoft
+import tempfile
 
 PROBE = r"""
 $ErrorActionPreference = 'Stop'
@@ -84,7 +86,18 @@ def scenarios(root, command):
 if __name__ == "__main__":
     require(sys.platform == "win32" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch", "Hosted Windows only")
-    if len(sys.argv) == 3 and sys.argv[1] in ("before", "after"):
+    if sys.argv[1:] == ["released-help"]:
+        arch, _, digest = ARCH[os.environ["RUNNER_ARCH"]]
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = microsoft(Path(tmp), arch, digest)
+            for name in ("cat", "head", "ls"):
+                direct = subprocess.check_output([exe, name, "--help"], timeout=15)
+                for flag in ("-h", "--help"):
+                    alternate = subprocess.check_output([exe, flag, name], timeout=15)
+                    print("Release", name, flag, "equal", direct == alternate,
+                          "wrong usage", (b" " + flag.encode() + b" ") in alternate and
+                          (b" " + name.encode() + b" ") in direct, flush=True)
+    elif len(sys.argv) == 3 and sys.argv[1] in ("before", "after"):
         upstream(*sys.argv[1:])
     else:
         exercise(("rev", "hexdump"), scenarios, PROBE)
