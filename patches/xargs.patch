@@ -1,0 +1,70 @@
+diff --git a/src/xargs/mod.rs b/src/xargs/mod.rs
+index c6e1a1e..5fd8269 100644
+--- a/src/xargs/mod.rs
++++ b/src/xargs/mod.rs
+@@ -9,7 +9,7 @@ use std::{
+     ffi::{OsStr, OsString},
+     fmt::Display,
+     fs,
+-    io::{self, BufRead, BufReader, Read},
++    io::{self, BufRead, BufReader, Read, Write},
+     process::Stdio,
+ };
+
+@@ -606,14 +606,15 @@ impl CommandBuilder<'_> {
+                 Err(e) => Err(CommandExecutionError::CannotRun(e)),
+             },
+             ExecAction::Echo => {
+-                println!(
++                writeln!(
++                    io::stdout(),
+                     "{}",
+                     command
+                         .get_args()
+                         .map(|arg| arg.to_string_lossy())
+                         .collect::<Vec<_>>()
+                         .join(" ")
+-                );
++                )?;
+                 Ok(CommandResult::Success)
+             }
+         };
+@@ -1457,8 +1458,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
+         Ok(m) => m,
+         Err(e) => match e.kind() {
+             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+-                // The help/version text already has a newline, so use `print!` here, not `println!`
+-                print!("{e}");
++                write!(io::stdout(), "{e}")?;
+
+                 return Ok(CommandResult::Success);
+             }
+diff --git a/tests/test_xargs.rs b/tests/test_xargs.rs
+index 0ac6c6f..e4a7cad 100644
+--- a/tests/test_xargs.rs
++++ b/tests/test_xargs.rs
+@@ -915,6 +915,24 @@ fn xargs_replace_multiple_lines() {
+         .stdout_only("\n\n\n");
+ }
+
++#[cfg(any(unix, windows))]
++#[rstest::rstest]
++#[case::help(&["--help"])]
++#[case::version(&["--version"])]
++#[case::builtin_echo(&[])]
++fn xargs_stdout_write_error(#[case] args: &[&str]) {
++    let (reader, writer) = std::io::pipe().unwrap();
++    drop(reader);
++    let mut cmd = ucmd();
++    if args.is_empty() {
++        cmd.pipe_in("hello world\n");
++    }
++    cmd.args(args)
++        .set_stdout(writer)
++        .fails_with_code(1)
++        .stderr_contains("Error: ");
++}
++
+ #[test]
+ fn xargs_help() {
+     for option_style in ["-h", "--help"] {

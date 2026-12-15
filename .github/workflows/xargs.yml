@@ -1,0 +1,50 @@
+name: Windows release inventory and xargs checks
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  xargs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: C
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify release commands and check closed output pipes
+        run: python tests/check_xargs.py release
+      - name: Build and check upstream xargs
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pin = 'd6eee2b14191e4aba0e001c6d6f7cb9116aa28f8'
+          git init source
+          git -C source config core.autocrlf false
+          git -C source fetch --depth=1 https://github.com/uutils/findutils.git $pin
+          git -C source checkout --detach FETCH_HEAD
+          if ((git -C source rev-parse HEAD) -ne $pin) { throw 'Wrong revision' }
+          rustc -Vv
+          cargo build --locked --manifest-path source/Cargo.toml --bin xargs
+          python tests/check_xargs.py before
+      - name: Apply fix and run xargs regression tests
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $patch = (Resolve-Path patches/xargs.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git -C source apply --check $patch
+          git -C source apply $patch
+          git -C source diff --check
+          cargo test --locked --manifest-path source/Cargo.toml --test test_xargs xargs_stdout_write_error
+          cargo build --locked --manifest-path source/Cargo.toml --bin xargs
+          python tests/check_xargs.py after
