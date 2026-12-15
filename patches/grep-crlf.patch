@@ -1,0 +1,103 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index c319155..73c9d7b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -282,12 +282,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+             pattern_strings.push(read_pattern_file(path)?);
+         }
+         for contents in &pattern_strings {
+-            if !contents.is_empty() {
+-                let body = contents.strip_suffix('\n').unwrap_or(contents);
+-                for line in body.split('\n') {
+-                    patterns.push(line);
+-                }
++            // Match the line endings used for text input on Windows.
++            #[cfg(windows)]
++            if !binary {
++                patterns.extend(contents.lines());
++                continue;
+             }
++            patterns.extend(contents.split_terminator('\n'));
+         }
+
+         if let Some(pos) = positional_pattern {
+diff --git a/src/matcher.rs b/src/matcher.rs
+index 346324a..f53773e 100644
+--- a/src/matcher.rs
++++ b/src/matcher.rs
+@@ -67,7 +67,14 @@ impl<'a> Matcher<'a> {
+         let needles: Option<Vec<Vec<u8>>> = config
+             .patterns
+             .iter()
+-            .map(|p| plain_literal(p, config.ignore_case, config.regex_mode))
++            .map(|p| {
++                // A raw chunk search could match the CR that text mode strips.
++                #[cfg(windows)]
++                if config.strip_cr && p.ends_with('\r') {
++                    return None;
++                }
++                plain_literal(p, config.ignore_case, config.regex_mode)
++            })
+             .collect();
+         let literal_searchers = needles.filter(|n| !n.is_empty()).map(|n| {
+             n.iter()
+diff --git a/src/searcher.rs b/src/searcher.rs
+index 9b792d6..d449421 100644
+--- a/src/searcher.rs
++++ b/src/searcher.rs
+@@ -304,9 +304,6 @@ impl<'a> Searcher<'a> {
+     /// modes — anything needing match positions, context, inversion, or special
+     /// binary handling falls back to the line-at-a-time [`Self::session_run`].
+     fn eligible_for_fast_path(&self) -> bool {
+-        // On Windows the line-at-a-time path strips a trailing CR before
+-        // matching; the fast path mirrors that only for printed output, so a
+-        // literal needle still behaves the same. Nothing else differs.
+         self.matcher.literal_searchers().is_some()
+             && !self.config.invert_match
+             && !self.config.word_regexp
+diff --git a/tests/test_grep.rs b/tests/test_grep.rs
+index 10616e4..348bc4c 100644
+--- a/tests/test_grep.rs
++++ b/tests/test_grep.rs
+@@ -2224,6 +2224,41 @@ fn missing_trailing_newline_still_matched() {
+     c.args(&["x"]).pipe_in("x").succeeds().stdout_only("x\n");
+ }
+
++#[test]
++fn crlf_pattern_file_uses_input_line_endings() {
++    let (scene, mut c) = ucmd();
++    scene.fixtures.write("patterns", "red\r\nblue\r\n");
++    c.args(&["-Fxf", "patterns"])
++        .pipe_in("red\r\ngreen\r\nblue\r\n")
++        .succeeds()
++        .stdout_only(if cfg!(windows) {
++            "red\nblue\n"
++        } else {
++            "red\r\nblue\r\n"
++        });
++}
++
++#[cfg(windows)]
++#[test]
++fn crlf_pattern_file_binary_mode_preserves_cr() {
++    let (scene, mut c) = ucmd();
++    scene.fixtures.write("patterns", "red\r\n");
++    c.args(&["-UFxf", "patterns"])
++        .pipe_in("red\nred\r\n")
++        .succeeds()
++        .stdout_only("red\r\n");
++}
++
++#[cfg(windows)]
++#[test]
++fn crlf_literal_cannot_match_stripped_cr() {
++    let (_scene, mut c) = ucmd();
++    c.args(&["-Fc", "red\r"])
++        .pipe_in("red\r\nred\rinside\n")
++        .succeeds()
++        .stdout_only("1\n");
++}
++
+ #[test]
+ fn crlf_line_endings_are_stripped_on_output() {
+     let (_s, mut c) = ucmd();

@@ -1,0 +1,81 @@
+name: Check Windows grep input handling
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: C
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check published Microsoft release
+        run: python tests/test_grep_io.py release
+      - name: Check upstream grep and its regression tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '3d3f48d9d33f93090945a5f41be69d698a2d2650'
+          git init upstream
+          git -C upstream config core.autocrlf false
+          git -C upstream fetch --depth 1 https://github.com/uutils/grep.git $base
+          git -C upstream checkout --detach FETCH_HEAD
+          if ((git -C upstream rev-parse HEAD) -ne $base) { throw 'Wrong revision' }
+          rustup target add $env:TARGET
+          rustc -Vv
+          cd upstream
+          cargo build --locked --target $env:TARGET --bin grep
+          python ../tests/test_grep_io.py before target/$env:TARGET/debug/grep.exe
+          foreach ($file in @('grep.patch', 'grep-crlf.patch')) {
+            $patch = (Resolve-Path "../patches/$file").Path
+            [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+            git apply --check $patch
+            git apply $patch
+          }
+          git diff --check
+          cargo test --locked --target $env:TARGET --test test_grep -- max_count_rewinds_seekable_stdin crlf_
+          cargo build --locked --target $env:TARGET --bin grep
+          python ../tests/test_grep_io.py after target/$env:TARGET/debug/grep.exe
+      - name: Compare Microsoft builds before and after the fixes
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '9233b38b2f52ef579732f3b732aa46ce6710e516'
+          git init source
+          cd source
+          git config core.autocrlf false
+          git remote add origin https://github.com/microsoft/coreutils.git
+          git fetch --depth 1 origin $base
+          git checkout --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne $base) { throw 'Unexpected Microsoft commit' }
+          git -c core.autocrlf=false submodule update --init --recursive --depth 1
+          if ((git -C deps/grep rev-parse HEAD) -ne '8dc8daf0973d4b43d188b0b4ae63ef3cd33eec53') { throw 'Unexpected grep commit' }
+          cargo build --locked --target $env:TARGET --bin coreutils
+          python ../tests/test_grep_io.py before target/$env:TARGET/debug/coreutils.exe
+          $patch = (Resolve-Path ../patches/grep-pin.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git -C deps/grep apply --check $patch
+          git -C deps/grep apply $patch
+          git -C deps/grep diff --check
+          cargo build --locked --target $env:TARGET --bin coreutils
+          python ../tests/test_grep_io.py after target/$env:TARGET/debug/coreutils.exe

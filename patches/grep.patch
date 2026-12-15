@@ -1,0 +1,99 @@
+diff --git a/src/line_buffer.rs b/src/line_buffer.rs
+index 51ee4da..44cc434 100644
+--- a/src/line_buffer.rs
++++ b/src/line_buffer.rs
+@@ -50,6 +50,11 @@ impl LineBuffer {
+         self.eof = false;
+     }
+
++    /// Bytes consumed from the reader, including any unread tail in the buffer.
++    pub(crate) fn bytes_read(&self) -> u64 {
++        self.next_line_start + (self.end - self.beg) as u64
++    }
++
+     /// Read the next line from the given reader.
+     /// Returns `Ok(None)` if the end of the reader is reached.
+     /// Otherwise, returns `Ok(Some((line, line_start)))`, where `line` is the line read (without the
+diff --git a/src/searcher.rs b/src/searcher.rs
+index 9b792d6..bf8a4ce 100644
+--- a/src/searcher.rs
++++ b/src/searcher.rs
+@@ -133,7 +133,9 @@ impl<'a> Searcher<'a> {
+         if !self.session_can_match()
+             && let Ok(start) = start_offset
+         {
+-            let _ = stdin.seek(SeekFrom::Start(start + self.session_last_match_end));
++            // The last line may have no terminator. Never seek past the bytes read.
++            let end = self.session_last_match_end.min(lb.bytes_read());
++            let _ = stdin.seek(SeekFrom::Start(start + end));
+         }
+
+         self.record_result(self.config.label, result)
+@@ -563,8 +565,7 @@ impl<'a> Searcher<'a> {
+                 }
+             };
+             line_number += 1;
+-            // Offset of the next line. A final line without a terminator makes
+-            // this one byte past the input, which reads the same as its end.
++            // For an unterminated final line, process_stdin clamps this to EOF.
+             let after_line = line_start + line.len() as u64 + 1;
+
+             // Handle `-U, --binary` On Windows.
+diff --git a/tests/test_grep.rs b/tests/test_grep.rs
+index 10616e4..ae5aa1a 100644
+--- a/tests/test_grep.rs
++++ b/tests/test_grep.rs
+@@ -179,30 +179,47 @@ fn character_class_lookalike_is_valid(#[case] args: &[&str]) {
+     c.args(args).pipe_in("w[:digit:]7d\n").succeeds();
+ }
+
+-#[test]
+-fn max_count_rewinds_seekable_stdin() {
++#[rstest]
++#[case(&["-m1", "q"], "q\nb\nq\nc\n", "b\nq\nc\n")]
++#[case(&["-m1", "-A1", "q"], "q\nb\n", "b\n")]
++#[case(&["-m1", "q"], "q", "")]
++#[case(&["-cm1", "q"], "q", "")]
++#[case(&["-m1", "^q"], "q", "")]
++#[case(&["-zm1", "q"], "q", "")]
++fn max_count_rewinds_seekable_stdin(
++    #[case] args: &[&str],
++    #[case] data: &str,
++    #[case] expected: &str,
++) {
+     // -m stops mid-input after reading ahead. When standard input can seek,
+     // the unread remainder must be left in place for the next reader.
+     use std::fs::File;
+-    use std::io::Read as _;
++    use std::io::{Read as _, Seek as _, SeekFrom};
+     use std::process::{Command, Stdio};
+
+     let (scenario, _) = ucmd();
+-    scenario.fixtures.write("lines", "a\nq\nb\nq\nc\n");
++    scenario.fixtures.write("lines", &format!("a\n{data}"));
+     let mut input = File::open(scenario.fixtures.plus("lines")).unwrap();
+
++    input.seek(SeekFrom::Start(2)).unwrap();
++
+     // A dup of the descriptor shares its file offset with the child.
+     let status = Command::new(env!("CARGO_BIN_EXE_grep"))
+-        .args(["-m1", "q"])
++        .args(args)
+         .stdin(Stdio::from(input.try_clone().unwrap()))
+         .stdout(Stdio::null())
+         .status()
+         .unwrap();
+     assert!(status.success());
+
++    // Reading past EOF also returns an empty string. Check the shared offset too.
++    assert_eq!(
++        input.stream_position().unwrap(),
++        2 + (data.len() - expected.len()) as u64
++    );
+     let mut rest = String::new();
+     input.read_to_string(&mut rest).unwrap();
+-    assert_eq!(rest, "b\nq\nc\n");
++    assert_eq!(rest, expected);
+ }
+
+ // Once -m is satisfied grep must exit without waiting for more input, even

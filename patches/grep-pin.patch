@@ -1,0 +1,94 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 2d05fda..caa4852 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -251,12 +251,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+             pattern_strings.push(contents);
+         }
+         for contents in &pattern_strings {
+-            if !contents.is_empty() {
+-                let body = contents.strip_suffix('\n').unwrap_or(contents);
+-                for line in body.split('\n') {
+-                    patterns.push(line);
+-                }
++            // Match the line endings used for text input on Windows.
++            #[cfg(windows)]
++            if !binary {
++                patterns.extend(contents.lines());
++                continue;
+             }
++            patterns.extend(contents.split_terminator('\n'));
+         }
+
+         if let Some(pos) = positional_pattern {
+diff --git a/src/line_buffer.rs b/src/line_buffer.rs
+index 51ee4da..44cc434 100644
+--- a/src/line_buffer.rs
++++ b/src/line_buffer.rs
+@@ -50,6 +50,11 @@ impl LineBuffer {
+         self.eof = false;
+     }
+
++    /// Bytes consumed from the reader, including any unread tail in the buffer.
++    pub(crate) fn bytes_read(&self) -> u64 {
++        self.next_line_start + (self.end - self.beg) as u64
++    }
++
+     /// Read the next line from the given reader.
+     /// Returns `Ok(None)` if the end of the reader is reached.
+     /// Otherwise, returns `Ok(Some((line, line_start)))`, where `line` is the line read (without the
+diff --git a/src/matcher.rs b/src/matcher.rs
+index dac786b..48211ba 100644
+--- a/src/matcher.rs
++++ b/src/matcher.rs
+@@ -39,7 +39,14 @@ impl<'a> Matcher<'a> {
+         let needles: Option<Vec<Vec<u8>>> = config
+             .patterns
+             .iter()
+-            .map(|p| plain_literal(p, config.ignore_case, config.regex_mode))
++            .map(|p| {
++                // A raw chunk search could match the CR that text mode strips.
++                #[cfg(windows)]
++                if config.strip_cr && p.ends_with('\r') {
++                    return None;
++                }
++                plain_literal(p, config.ignore_case, config.regex_mode)
++            })
+             .collect();
+         let literal_searchers = needles.filter(|n| !n.is_empty()).map(|n| {
+             n.iter()
+diff --git a/src/searcher.rs b/src/searcher.rs
+index 8a17223..331ca08 100644
+--- a/src/searcher.rs
++++ b/src/searcher.rs
+@@ -123,7 +123,9 @@ impl<'a> Searcher<'a> {
+         if !self.session_can_match()
+             && let Ok(start) = start_offset
+         {
+-            let _ = stdin.seek(SeekFrom::Start(start + self.session_last_match_end));
++            // The last line may have no terminator. Never seek past the bytes read.
++            let end = self.session_last_match_end.min(lb.bytes_read());
++            let _ = stdin.seek(SeekFrom::Start(start + end));
+         }
+
+         self.record_result(OsStr::new(&self.config.label), result)
+@@ -277,9 +279,6 @@ impl<'a> Searcher<'a> {
+     /// modes — anything needing match positions, context, inversion, or special
+     /// binary handling falls back to the line-at-a-time [`Self::session_run`].
+     fn eligible_for_fast_path(&self) -> bool {
+-        // On Windows the line-at-a-time path strips a trailing CR before
+-        // matching; the fast path mirrors that only for printed output, so a
+-        // literal needle still behaves the same. Nothing else differs.
+         self.matcher.literal_searchers().is_some()
+             && !self.config.invert_match
+             && !self.config.word_regexp
+@@ -508,8 +507,7 @@ impl<'a> Searcher<'a> {
+
+         while let Some((line, line_start)) = lb.read_line(reader)? {
+             line_number += 1;
+-            // Offset of the next line. A final line without a terminator makes
+-            // this one byte past the input, which reads the same as its end.
++            // For an unterminated final line, process_stdin clamps this to EOF.
+             let after_line = line_start + line.len() as u64 + 1;
+
+             // Handle `-U, --binary` On Windows.
