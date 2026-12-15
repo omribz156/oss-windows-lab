@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Source,
-    [Parameter(Mandatory)][ValidateSet('before','calls','nested','combined')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('before','calls','nested','arrays','combined')][string]$Mode,
     [string]$Exe
 )
 $ErrorActionPreference = 'Stop'
@@ -24,6 +24,9 @@ $body = $body.Replace($reader, '$script:sample')
 $checks = 0
 $failedBefore = 0
 $ran = 0
+$paths = @('one file.txt', 'two file.txt')
+$singleton = @('one file.txt')
+$values = @('one two', '*', 'three')
 $cases = @(
     @('plain', 'echo ok', 'ok'),
     @('plain', 'echo first; echo second', "first`nsecond"),
@@ -45,6 +48,12 @@ $cases = @(
     @('nested', 'echo $(echo "two words") tail', 'two words tail'),
     @('nested', 'echo (echo abc); echo (echo def)', "abc`ndef"),
     @('nested', 'echo "X$(echo ok)Y" (echo z)', 'XokY z'),
+    @('arrays', 'cat $paths', "first`nsecond"),
+    @('arrays', 'cat $singleton', 'first'),
+    @('arrays', 'cat "$paths"', 'joined'),
+    @('arrays', 'printf "[%s]\n" $values', "[one two]`n[*]`n[three]"),
+    @('arrays', 'printf "[%s]\n" "$values"', '[one two * three]'),
+    @('combined', 'cat $(echo "one file.txt"; echo "two file.txt")', "first`nsecond"),
     @('combined', '& echo (& echo inner)', 'inner'),
     @('combined', 'echo $(echo first | & cat) | & cat', 'first'),
     @('combined', '& sort.exe -n data.txt', "2`n9`n11")
@@ -55,6 +64,9 @@ try {
         foreach ($name in $tools) {
             $null = New-Item -ItemType HardLink -Path "$root/$name.cmd" -Target $Exe
         }
+        [IO.File]::WriteAllText("$root/one file.txt", "first`n")
+        [IO.File]::WriteAllText("$root/two file.txt", "second`n")
+        [IO.File]::WriteAllText("$root/one file.txt two file.txt", "joined`n")
         [IO.File]::WriteAllText("$root/data.txt", "9`n11`n2`n")
     }
     foreach ($case in $cases) {
@@ -69,7 +81,11 @@ try {
             $null = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$null, [ref]$errors)
             $bad = ($errors.Count -gt 0) -or !$line.Contains($root)
         } catch { $bad = $true }
-        if ($Mode -eq 'before' -and $group -ne 'plain') {
+        if ($Mode -eq 'before' -and $group -eq 'arrays') {
+            if ($script:sample -cne 'cat $paths') { continue }
+            $expected = 'joined'
+        }
+        elseif ($Mode -eq 'before' -and $group -ne 'plain') {
             if ($bad) { $failedBefore++ }
             continue
         }
@@ -80,6 +96,13 @@ try {
                 throw "Wrong output in $Mode case $checks"
             }
             $ran++
+        }
+    }
+    if ($Mode -in @('arrays', 'combined')) {
+        if (@(__coreutils_q @()).Count -ne 0 -or (__coreutils_q $null) -cne '""' -or
+            (@(__coreutils_q $paths) -join '|') -cne '"one file.txt"|"two file.txt"' -or
+            (@(__coreutils_q @('a"b', 'c\')) -join '|') -cne '"a\"b"|"c\\"') {
+            throw 'Quoting controls failed'
         }
     }
     if ($Mode -eq 'before' -and $failedBefore -lt 10) { throw 'Recheck original failures' }

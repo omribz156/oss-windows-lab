@@ -1,0 +1,36 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index c319155..6b9dd2a 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -385,7 +385,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+         for (i, path) in indices.zip(paths) {
+             let contents = read_pattern_file(path)?;
+             for line in contents.lines() {
+-                let trimmed = line.trim();
++                let trimmed = line.trim_end();
+                 if !trimmed.is_empty() {
+                     globs.push((i, false, trimmed.to_string()));
+                 }
+diff --git a/tests/test_grep.rs b/tests/test_grep.rs
+index 10616e4..b77a938 100644
+--- a/tests/test_grep.rs
++++ b/tests/test_grep.rs
+@@ -1973,6 +1973,18 @@ fn recursive_exclude_from_file() {
+         .stdout_does_not_contain("b.log");
+ }
+
++#[test]
++fn exclude_from_preserves_leading_spaces() {
++    let (scene, mut c) = ucmd();
++    scene.fixtures.mkdir_all("tree");
++    scene.fixtures.write("tree/a.txt", "plain hit\n");
++    scene.fixtures.write("tree/ a.txt", "spaced hit\n");
++    scene.fixtures.write("excludes", " a.txt \t\n");
++    c.args(&["-rh", "--exclude-from=excludes", "hit", "tree"])
++        .succeeds()
++        .stdout_is("plain hit\n");
++}
++
+ #[test]
+ fn exclude_from_dash_reads_standard_input() {
+     // GNU grep reads the exclude list from standard input when the operand is

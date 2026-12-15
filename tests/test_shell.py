@@ -17,10 +17,10 @@ def invoke(test, *args):
                               "-File", f"tests/Test-{test}.ps1", *args],
                              capture_output=True, timeout=90)
     for line in process.stdout.decode(errors="replace").splitlines():
-        if re.fullmatch(r"Verified (profile checks=\d+ changed=\d+|managed install, refresh, cleanup and invalid markers|(calls|nested|before|combined) probes=\d+ executed=\d+ original failures=\d+)", line):
+        if re.fullmatch(r"Verified (profile checks=\d+ changed=\d+|managed install, refresh, cleanup and invalid markers|(calls|nested|arrays|before|combined) probes=\d+ executed=\d+ original failures=\d+)", line):
             print(line, flush=True)
     if process.returncode:
-        problem = re.search(rb"(?:Parse failure|Wrong output) in (calls|nested|before|combined) case (\d+)",
+        problem = re.search(rb"(?:Parse failure|Wrong output) in (calls|nested|arrays|before|combined) case (\d+)",
                             process.stderr)
         if problem:
             raise RuntimeError(problem.group().decode("ascii"))
@@ -40,11 +40,11 @@ def main():
         exe = microsoft(root, arch, digest)
         pe(exe, machine)
         print(f"Verified release SHA256 and PE type for {arch}", flush=True)
-        for mode in ("before", "profiles", "calls", "nested", "combined"):
+        for mode in ("before", "profiles", "calls", "nested", "arrays", "combined"):
             candidate = root / mode
             subprocess.check_call(["git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--no-hardlinks", "--config", "core.autocrlf=false", "source", candidate])
             require(git(candidate, "rev-parse", "HEAD") == BASE.encode(), "Wrong Microsoft source")
-            patches = {"before": [], "combined": ["manager", "profiles", "calls", "nested"]}.get(mode, [mode])
+            patches = {"before": [], "combined": ["manager", "profiles", "calls", "nested", "arrays"]}.get(mode, [mode])
             for patch in patches:
                 path = Path(f"patches/{patch}.patch")
                 local = root / (patch + ".patch")

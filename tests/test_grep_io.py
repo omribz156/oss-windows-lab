@@ -15,6 +15,21 @@ def check(cmd, root, phase):
         require(proc.returncode in (0, 1) and not proc.stderr, "Unexpected grep error")
         return proc.returncode, proc.stdout
 
+    tree = root / "tree"
+    tree.mkdir()
+    (tree / "a.txt").write_bytes(b"plain hit\n")
+    (tree / " a.txt").write_bytes(b"spaced hit\n")
+    excludes = root / "excludes"
+    for pattern in (b" a.txt \t\n", b" a.txt\r\n", b" a.txt"):
+        excludes.write_bytes(pattern)
+        result = invoke(["-rh", "--exclude-from=excludes", "hit", "tree"])
+        require(result == (0, b"plain hit\n" if phase == "after" else b"spaced hit\n"),
+                "Check leading space in exclude list")
+    excludes.write_bytes(b"a.txt  \r\n")
+    require(invoke(["-rh", "--exclude-from=excludes", "hit", "tree"]) == (0, b"spaced hit\n"),
+            "Check trailing space in exclude list")
+    print(f"Verified {phase} exclusion patterns=4", flush=True)
+
     patterns = root / "patterns"
     patterns.write_bytes(b"red\r\nblue\r\n")
     data = b"red\r\nother\r\nblue\r\n"

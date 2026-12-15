@@ -1,5 +1,5 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index 2d05fda..caa4852 100644
+index 2d05fda..e8f5de8 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -251,12 +251,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
@@ -21,6 +21,15 @@ index 2d05fda..caa4852 100644
          }
 
          if let Some(pos) = positional_pattern {
+@@ -351,7 +352,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+         for path in exclude_from {
+             let contents = std::fs::read_to_string(path).map_err(|err| read_error(path, &err))?;
+             for line in contents.lines() {
+-                let trimmed = line.trim();
++                let trimmed = line.trim_end();
+                 if !trimmed.is_empty() {
+                     patterns.add(trimmed)?;
+                 }
 diff --git a/src/line_buffer.rs b/src/line_buffer.rs
 index 51ee4da..44cc434 100644
 --- a/src/line_buffer.rs

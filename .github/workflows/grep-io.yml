@@ -44,14 +44,14 @@ jobs:
           cd upstream
           cargo build --locked --target $env:TARGET --bin grep
           python ../tests/test_grep_io.py before target/$env:TARGET/debug/grep.exe
-          foreach ($file in @('grep.patch', 'grep-crlf.patch')) {
+          foreach ($file in @('grep.patch', 'grep-crlf.patch', 'excludes.patch')) {
             $patch = (Resolve-Path "../patches/$file").Path
             [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
             git apply --check $patch
             git apply $patch
           }
           git diff --check
-          cargo test --locked --target $env:TARGET --test test_grep -- max_count_rewinds_seekable_stdin crlf_
+          cargo test --locked --target $env:TARGET --test test_grep -- max_count_rewinds_seekable_stdin crlf_ exclude_from_preserves_leading_spaces
           cargo build --locked --target $env:TARGET --bin grep
           python ../tests/test_grep_io.py after target/$env:TARGET/debug/grep.exe
       - name: Compare Microsoft builds before and after the fixes
