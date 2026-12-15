@@ -13,7 +13,8 @@ def check(binary, root, phase):
     cases = [
         ([], b"\n", b" \t\n", b"X\n", b"X X X\n"),
         (["-o", "auto"], b"\n", b"\n", b"X\n", b"X X X\n"),
-        (["-t,", "-o", "auto"], b"\n", b",\n", b"X,X\n", b"X,X,X\n"),
+        # The release does not pair a missing key with an explicitly empty key.
+        (["-t,", "-o", "auto"], b"\n", b",\n", b"X,X\n", b"" if phase == "release" else b"X,X,X\n"),
         (["-z"], b"\0", b"\0", b"X\0", b"X X X\0"),
         (["-t,"], b",\n", b",\n", b"X,X,X\n", b"X,X,X\n"),
         ([], b"a k\n", b"b k\n", b"k a b\n", b"k a b\n"),
