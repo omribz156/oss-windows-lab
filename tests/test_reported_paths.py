@@ -40,6 +40,15 @@ def check(binary, work):
             "Round trip")
     print("Verified ordinary escapes and two NUL-delimited Windows paths", flush=True)
 
+    # Use the README pipeline verbatim, with a synthetic tree and an explicit PATH.
+    env = dict(os.environ, PATH=str(binary.parent) + os.pathsep + os.environ["PATH"])
+    example = "coreutils.exe find . -type f -print0 | coreutils.exe xargs -0 -n 1"
+    for host in ([os.environ["COMSPEC"], "/d", "/c"], ["pwsh.exe", "-NoProfile", "-Command"]):
+        p = subprocess.run([*host, example], cwd=work, env=env, capture_output=True, timeout=15)
+        require(not p.stderr and p.returncode == 0 and sorted(p.stdout.splitlines()) ==
+                sorted(paths[:-1].split(b"\0")), "Shell pipeline failed")
+    print("Verified CMD and PowerShell README pipeline", flush=True)
+
     # Force multiple invocations with a command line well past 32K.
     src = work / "src"
     src.mkdir()
