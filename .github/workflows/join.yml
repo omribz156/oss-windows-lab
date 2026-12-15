@@ -1,0 +1,54 @@
+name: Check Windows join field counts
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: C
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check published Microsoft release
+        run: python tests/test_join.py release
+      - name: Compare upstream join before and after the fix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = 'c0b94ae9a8f27268e9be933fccde4c20b7c828be'
+          git init upstream
+          git -C upstream config core.autocrlf false
+          git -C upstream fetch --depth 1 https://github.com/uutils/coreutils.git $base
+          git -C upstream checkout --detach FETCH_HEAD
+          if ((git -C upstream rev-parse HEAD) -ne $base) { throw 'Wrong revision' }
+          rustup target add $env:TARGET
+          rustc -Vv
+          cd upstream
+          cargo build --locked --no-default-features --features join --target $env:TARGET --bin coreutils
+          python ../tests/test_join.py before target/$env:TARGET/debug/coreutils.exe
+          $patch = (Resolve-Path ../patches/join.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git apply --check $patch
+          git apply $patch
+          git diff --check
+          cargo test --locked --no-default-features --features join --target $env:TARGET --test tests test_join::
+          cargo build --locked --no-default-features --features join --target $env:TARGET --bin coreutils
+          python ../tests/test_join.py after target/$env:TARGET/debug/coreutils.exe

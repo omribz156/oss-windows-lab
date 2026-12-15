@@ -1,0 +1,71 @@
+diff --git a/src/uu/join/src/join.rs b/src/uu/join/src/join.rs
+index bc1af73..aaa5f9b 100644
+--- a/src/uu/join/src/join.rs
++++ b/src/uu/join/src/join.rs
+@@ -145,9 +145,7 @@ impl Separator for WhitespaceSep {
+             }
+             last_end = i + 1;
+         }
+-        // trailing whitespace should be dropped too, rather than ending an empty field,
+-        // but a line with no fields at all still has an empty one to join on
+-        if last_end < haystack.len() || field_ranges.is_empty() {
++        if last_end < haystack.len() {
+             field_ranges.push((last_end, haystack.len()));
+         }
+     }
+@@ -626,7 +624,12 @@ impl<'a> State<'a> {
+             line.string.pop();
+         }
+         self.line_num += 1;
+-        sep.fill_field_ranges(&line.string, &mut line.field_ranges);
++        if line.string.is_empty() {
++            // A blank record has no fields, even with an explicit separator.
++            line.field_ranges.clear();
++        } else {
++            sep.fill_field_ranges(&line.string, &mut line.field_ranges);
++        }
+         Ok(Some(line))
+     }
+
+diff --git a/tests/by-util/test_join.rs b/tests/by-util/test_join.rs
+index 10025c1..fe9e320 100644
+--- a/tests/by-util/test_join.rs
++++ b/tests/by-util/test_join.rs
+@@ -548,8 +548,7 @@ fn empty_fields_use_empty_filler() {
+     let ts = TestScenario::new(util_name!());
+     let at = &ts.fixtures;
+
+-    // A blank line splits into a single empty field, so the join field is
+-    // present but zero length rather than missing.
++    // The missing join key on a blank line still gets the filler.
+     at.write("blank", "hello\n\n\n");
+
+     ts.ucmd()
+@@ -608,6 +607,27 @@ fn empty_fields_kept_without_empty_filler() {
+         .stdout_only("a,a,,b\n");
+ }
+
++#[test]
++fn blank_records_have_no_extra_fields() {
++    let ts = TestScenario::new(util_name!());
++    let at = &ts.fixtures;
++    at.write("blank", "\n");
++    at.write("spaces", " \t\n");
++
++    // The missing second field matches. There is no first field to print.
++    ts.ucmd()
++        .args(&["-j2", "-e", "X", "blank", "spaces"])
++        .succeeds()
++        .stdout_only("X\n");
++
++    // An explicit separator creates empty fields, but a blank record does not.
++    at.write("pair", ",\n");
++    ts.ucmd()
++        .args(&["-t,", "-j2", "-e", "X", "-o", "auto", "blank", "pair"])
++        .succeeds()
++        .stdout_only("X,X\n");
++}
++
+ #[test]
+ fn trailing_blanks_do_not_end_a_field() {
+     let ts = TestScenario::new(util_name!());
