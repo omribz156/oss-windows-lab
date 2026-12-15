@@ -54,7 +54,23 @@ def check(root, original, rev, host, uniq):
     require(middle == reverse + lf, "Duplicate removal")
     last = invoke([rev], middle, env=utf)
     require(last == line, "Round trip")
-    (root / "input").write_bytes(last)
+    # Keep the stage checks above. Two incorrect byte reversals could cancel out.
+    env = clean if sys.platform == "win32" else utf
+    with (root / "source").open("w+b") as src:
+        src.write(line * 2)
+        src.seek(0)
+        with subprocess.Popen([rev], stdin=src, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=env) as left:
+            with subprocess.Popen(uniq, stdin=left.stdout, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as center:
+                left.stdout.close()
+                right = subprocess.run([rev], stdin=center.stdout, capture_output=True,
+                                       env=env, timeout=20)
+                center.stdout.close()
+                require(left.wait(timeout=20) == center.wait(timeout=20) == right.returncode == 0,
+                        "Native pipeline status")
+                require(right.stdout == line, "Native pipeline bytes")
+    (root / "input").write_bytes(right.stdout)
     (root / "expected").write_bytes(line)
     (root / "different").write_bytes(first)
     output = invoke([host], cwd=root)
@@ -76,6 +92,7 @@ def main():
         check(root, original, rev, host, [ms, "uniq"])
         print(f"{arch} Microsoft {RELEASE} hash and PE checks passed")
         print("Baseline, locale defaults, UTF-8, raw bytes, CRLF, NUL and uniq passed")
+        print("Native three-process pipeline passed")
         print("External diff and cmp caller returned after all ten calls")
 
 

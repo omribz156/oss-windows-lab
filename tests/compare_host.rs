@@ -24,7 +24,10 @@ fn main() {
             (vec!["--invalid-option"], 2),
             (vec!["input", "expected"], 0),
         ] {
-            assert_eq!(compare(name, args.into_iter().map(OsString::from)), expected);
+            assert_eq!(
+                compare(name, args.into_iter().map(OsString::from)),
+                expected
+            );
         }
     }
     println!("HOST_RETURNED");
