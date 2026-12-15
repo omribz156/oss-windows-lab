@@ -1,0 +1,30 @@
+name: Coreutils profile and invocation checks
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch pinned Microsoft scripts
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '9233b38b2f52ef579732f3b732aa46ce6710e516'
+          git init source
+          git -C source config core.autocrlf false
+          git -C source fetch --depth 1 https://github.com/microsoft/coreutils.git $base
+          git -C source checkout --detach FETCH_HEAD
+          if ((git -C source rev-parse HEAD) -ne $base) { throw 'Wrong revision' }
+          $PSVersionTable.PSVersion.ToString()
+      - name: Check unmarked profiles and command lines against released utilities
+        run: python tests/test_shell.py

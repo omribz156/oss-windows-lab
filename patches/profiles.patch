@@ -1,0 +1,12 @@
+diff --git a/src/pwsh-install.ps1 b/src/pwsh-install.ps1
+index 843270f..ddcea90 100644
+--- a/src/pwsh-install.ps1
++++ b/src/pwsh-install.ps1
+@@ -110,5 +110,6 @@ function Update-PowerShellProfile([string]$Path, [bool] $Install, [bool] $UseBom
+         throw "Invalid coreutils section markers in PowerShell profile: $Path"
+     }
+-    if ($RefreshOnly -and $markerCount -eq 0) {
++    # Cleanup and refresh also visit profiles that never opted in.
++    if ($markerCount -eq 0 -and (!$Install -or $RefreshOnly)) {
+         return $true
+     }
