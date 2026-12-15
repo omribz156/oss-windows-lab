@@ -1,0 +1,315 @@
+diff --git a/src/cmp.rs b/src/cmp.rs
+index 4dfc66d..36852d6 100644
+--- a/src/cmp.rs
++++ b/src/cmp.rs
+@@ -4,7 +4,6 @@
+ // files that was distributed with this source code.
+
+ use crate::utils::{format_failure_to_read_input_file, is_posix_locale};
+-use std::env::ArgsOs;
+ use std::ffi::OsString;
+ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+ use std::iter::Peekable;
+@@ -37,6 +36,23 @@ pub struct Params {
+     version: bool,
+ }
+
++const HELP: &str = "\
++Usage: cmp [OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]
++Report the first byte where two files differ. Use - for standard input.
++If FILE2 is omitted, read it from standard input.
++SKIP1 and SKIP2 skip bytes at the start of the respective files.
++
++  -b, --print-bytes            Include the differing byte values
++  -l, --verbose                List all differing byte positions and values
++  -s, --silent, --quiet        Report the result through the exit status
++  -i, --ignore-initial=N[:M]   Skip N bytes in both files, or N and M respectively
++  -n, --bytes=LIMIT            Compare at most LIMIT bytes
++  -v, --version                Show the version and exit
++      --help                   Show this help and exit
++
++Exit status is 0 for identical inputs, 1 for differences and 2 for errors.
++";
++
+ #[inline]
+ fn usage_string(executable: &str) -> String {
+     format!("Usage: {executable} <from> <to>")
+@@ -472,7 +488,9 @@ fn count_newlines(buf: &[u8]) -> u64 {
+ //     An exit status of 0 means no differences were found,
+ //     1 means some differences were found,
+ //     and 2 means trouble.
+-pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
++/// Run `cmp` with the program name as the first argument.
++/// Returns status 0 for equal inputs, 1 for differences and 2 for trouble.
++pub fn main<I: Iterator<Item = OsString>>(opts: Peekable<I>) -> ExitCode {
+     let params = match parse_params(opts) {
+         Ok(param) => param,
+         Err(e) => {
+@@ -482,8 +500,10 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
+     };
+
+     if params.help {
+-        println!("{}", usage_string(&params.executable.to_string_lossy()));
+-        return ExitCode::SUCCESS;
++        return match io::stdout().write_all(HELP.as_bytes()) {
++            Ok(()) => ExitCode::SUCCESS,
++            Err(_) => ExitCode::from(2),
++        };
+     }
+
+     if params.version {
+diff --git a/src/diff.rs b/src/diff.rs
+index 7604d3b..4988d4c 100644
+--- a/src/diff.rs
++++ b/src/diff.rs
+@@ -7,7 +7,6 @@ use crate::color::{colorize, ColorWhen, Palette, PaletteError};
+ use crate::params::{parse_params, Format, MissingFile, Params};
+ use crate::utils::report_failure_to_read_input_file;
+ use crate::{context_diff, dir_diff, ed_diff, ifdef_diff, normal_diff, side_diff, unified_diff};
+-use std::env::ArgsOs;
+ use std::ffi::OsString;
+ use std::fs;
+ use std::io::{self, stdout, IsTerminal, Read, Write};
+@@ -18,7 +17,7 @@ use std::process::ExitCode;
+ /// The result of a comparison, from best to worst, so that the outcome of
+ /// several comparisons is their maximum.
+ #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+-pub enum Outcome {
++pub(crate) enum Outcome {
+     Identical,
+     Different,
+     Trouble,
+@@ -39,7 +38,53 @@ impl From<Outcome> for ExitCode {
+     }
+ }
+
+-pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
++const HELP: &str = "\
++Usage: diff [OPTION]... FILE1 FILE2
++Compare two files or directories. Use - for standard input.
++
++Output:
++  -q, --brief                  Only report whether the inputs differ
++  -s, --report-identical-files Report identical inputs too
++      --normal                 Use the default change format
++  -u, --unified[=NUM]          Show changes with NUM lines of context (default 3)
++  -c, --context[=NUM]          Show the old and new context in separate blocks
++  -y, --side-by-side           Display the files in adjacent columns
++  -e, --ed                     Produce an ed script
++  -D, --ifdef=NAME             Mark changes with conditional directives
++  -W, --width=NUM              Set the side-by-side output width
++  -L, --label=NAME             Replace a file name in the output
++  -t, --expand-tabs            Use spaces for tabs in the output
++      --tabsize=NUM            Set the distance between tab stops
++      --suppress-blank-empty   Omit the leading space on empty context lines
++  -p, --show-c-function        Include C function names in hunk headers
++  -F, --show-function-line=RE  Use lines matching RE in hunk headers
++      --color[=WHEN]           Color changes (always, auto or never)
++      --palette=PALETTE        Set the colors used for changes
++
++Comparison:
++  -i, --ignore-case            Ignore differences in letter case
++      --no-ignore-case         Restore case-sensitive comparison
++  -I, --ignore-matching-lines=RE
++                               Ignore changes matching RE in normal output
++  -E, --ignore-tab-expansion   Treat tabs like their expanded spaces
++  -a, --text                   Compare binary input as text
++  -r, --recursive              Descend into matching subdirectories
++  -S, --starting-file=NAME     Start directory comparison at NAME
++      --ignore-file-name-case  Match file names without regard to case
++      --no-ignore-file-name-case
++                               Match file names case-sensitively
++      --no-dereference         Compare symbolic links themselves
++      --unidirectional-new-file
++                               Treat a missing first file as empty
++  -N, --new-file               Treat a missing file as empty
++      --help                   Show this help and exit
++
++Exit status is 0 for identical inputs, 1 for differences and 2 for errors.
++";
++
++/// Run `diff` with the program name as the first argument.
++/// Returns status 0 for equal inputs, 1 for differences and 2 for trouble.
++pub fn main<I: Iterator<Item = OsString>>(opts: Peekable<I>) -> ExitCode {
+     let (mut params, option_args) = match parse_params(opts) {
+         Ok(parsed) => parsed,
+         Err(error) => {
+@@ -47,6 +92,12 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
+             return ExitCode::from(2);
+         }
+     };
++    if params.help {
++        return match stdout().write_all(HELP.as_bytes()) {
++            Ok(()) => ExitCode::SUCCESS,
++            Err(_) => ExitCode::from(2),
++        };
++    }
+     // --ignore-matching-lines is only implemented for the normal format so
+     // far; fail instead of silently ignoring the option with other formats.
+     if !params.ignore_matching_lines.is_empty() && params.format != Format::Normal {
+@@ -75,7 +126,7 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
+ /// Compares the files `params.from` and `params.to`, printing their
+ /// differences. When the files differ, `header` is printed first unless only
+ /// a brief report is requested.
+-pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
++pub(crate) fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
+     let maybe_report_identical_files = || {
+         if params.report_identical_files {
+             let (from, to) = params.names();
+diff --git a/src/lib.rs b/src/lib.rs
+index a06100c..0568484 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,6 +2,8 @@ pub mod bre;
+ pub mod cmp;
+ pub mod color;
+ pub mod context_diff;
++pub mod diff;
++mod dir_diff;
+ pub mod ed_diff;
+ pub mod ifdef_diff;
+ pub mod macros;
+diff --git a/src/main.rs b/src/main.rs
+index f4017b5..e49eca7 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -11,20 +11,7 @@ use std::{
+     process::ExitCode,
+ };
+
+-mod bre;
+-mod cmp;
+-mod color;
+-mod context_diff;
+-mod diff;
+-mod dir_diff;
+-mod ed_diff;
+-mod ifdef_diff;
+-mod macros;
+-mod normal_diff;
+-mod params;
+-mod side_diff;
+-mod unified_diff;
+-mod utils;
++use diffutilslib::{cmp, diff};
+
+ /// # Panics
+ /// Panics if the binary path cannot be determined
+diff --git a/src/params.rs b/src/params.rs
+index 5545cb5..b4d8ba2 100644
+--- a/src/params.rs
++++ b/src/params.rs
+@@ -41,6 +41,7 @@ pub enum MissingFile {
+ #[derive(Clone, Debug, Eq, PartialEq)]
+ pub struct Params {
+     pub executable: OsString,
++    pub help: bool,
+     pub from: OsString,
+     pub to: OsString,
+     pub format: Format,
+@@ -96,6 +97,7 @@ impl Default for Params {
+     fn default() -> Self {
+         Self {
+             executable: OsString::default(),
++            help: false,
+             from: OsString::default(),
+             to: OsString::default(),
+             format: Format::default(),
+@@ -197,6 +199,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
+             }
+             continue;
+         }
++        if param == "--help" {
++            params.help = true;
++            return Ok((params, args));
++        }
+         if param == "-s" || param == "--report-identical-files" {
+             params.report_identical_files = true;
+             continue;
+diff --git a/tests/by-util/test_cmp.rs b/tests/by-util/test_cmp.rs
+index dbfe799..d5bffd0 100644
+--- a/tests/by-util/test_cmp.rs
++++ b/tests/by-util/test_cmp.rs
+@@ -17,7 +17,10 @@ fn cmp_help(#[case] args: &[&str]) {
+     new_ucmd!()
+         .args(args)
+         .succeeds()
+-        .stdout_only("Usage: cmp <from> <to>\n");
++        .no_stderr()
++        .stdout_contains("Usage: cmp [OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]")
++        .stdout_contains("--bytes")
++        .stdout_contains("--silent");
+ }
+
+ #[rstest]
+diff --git a/tests/by-util/test_diff.rs b/tests/by-util/test_diff.rs
+index 0900e48..926e631 100644
+--- a/tests/by-util/test_diff.rs
++++ b/tests/by-util/test_diff.rs
+@@ -9,6 +9,31 @@ use rstest::rstest;
+ use std::fs::File;
+ use uutests::{at_and_ts, new_ucmd};
+
++#[rstest]
++#[case::alone(&["--help"])]
++#[case::missing_file(&["missing", "--help"])]
++#[case::stop_parsing(&["--help", "--invalid"])]
++fn diff_help(#[case] args: &[&str]) {
++    new_ucmd!()
++        .args(args)
++        .succeeds()
++        .no_stderr()
++        .stdout_contains("Usage: diff [OPTION]... FILE1 FILE2")
++        .stdout_contains("--unified")
++        .stdout_contains("--recursive");
++}
++
++#[test]
++fn help_as_an_operand_or_label() {
++    let (at, ts) = at_and_ts!();
++    at.write("--help", "text\n");
++    at.write("file", "text\n");
++    ts.ucmd()
++        .args(&["-L", "--help", "--", "--help", "file"])
++        .succeeds()
++        .stdout_only("");
++}
++
+ #[rstest]
+ fn no_differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
+     let (at, ts) = at_and_ts!();
+diff --git a/tests/test_common.rs b/tests/test_common.rs
+index e42138f..347f554 100644
+--- a/tests/test_common.rs
++++ b/tests/test_common.rs
+@@ -13,6 +13,30 @@ const NOT_FOUND: &str = "No such file or directory";
+ #[cfg(windows)]
+ const NOT_FOUND: &str = "The system cannot find the file specified.";
+
++#[rstest]
++fn library_arguments(#[values("diff", "cmp")] utility: &str) {
++    use std::process::ExitCode;
++
++    let ts = TestScenario::new(utility);
++    let files = &ts.fixtures;
++    files.write("left", "one\n");
++    files.write("right", "two\n");
++
++    let compare = |other: &str| {
++        let paths = ["left", other].map(|name| files.plus(name).into_os_string());
++        let args = std::iter::once(utility.into()).chain(paths).peekable();
++        match utility {
++            "diff" => diffutilslib::diff::main(args),
++            "cmp" => diffutilslib::cmp::main(args),
++            _ => unreachable!(),
++        }
++    };
++
++    assert_eq!(compare("right"), ExitCode::from(1));
++    assert_eq!(compare("missing"), ExitCode::from(2));
++    assert_eq!(compare("left"), ExitCode::SUCCESS);
++}
++
+ #[test]
+ fn unsupported_utility() {
+     TestScenario::new("patch")

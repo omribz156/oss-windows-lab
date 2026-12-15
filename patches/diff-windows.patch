@@ -1,0 +1,326 @@
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index 30951f1..06c6880 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -17,6 +17,8 @@ The bulk of the implementation lives in `deps/`:
+
+ * `deps/coreutils`: fork of [uutils/coreutils](https://github.com/uutils/coreutils),
+   the Rust reimplementation of GNU coreutils, with Windows-patches pending upstreaming.
++* `deps/diffutils`: [uutils/diffutils](https://github.com/uutils/diffutils),
++  providing `diff` and `cmp`.
+ * `deps/findutils`: [uutils/findutils](https://github.com/uutils/findutils),
+   providing `find` and `xargs`.
+ * `deps/grep`: fork of [uutils/grep](https://github.com/uutils/grep),
+diff --git a/Cargo.lock b/Cargo.lock
+index 30290ee..af03a83 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -380,6 +380,7 @@ version = "2026.9.3"
+ dependencies = [
+  "cc",
+  "clap",
++ "diffutils",
+  "find",
+  "findutils",
+  "itertools",
+@@ -638,6 +639,24 @@ version = "0.5.8"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
+
++[[package]]
++name = "diff"
++version = "0.1.13"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "56254986775e3233ffa9c4d7d3faaf6d36a2c09d30b20687e9f88bc8bafc16c8"
++
++[[package]]
++name = "diffutils"
++version = "0.6.0"
++dependencies = [
++ "diff",
++ "itoa",
++ "jiff 1.1.1",
++ "regex",
++ "same-file",
++ "unicode-width 0.2.2",
++]
++
+ [[package]]
+ name = "digest"
+ version = "0.10.7"
+@@ -1392,9 +1411,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "668b7183bd07af9a4885f5c35b0cc5c83c4607a913c16b7e17291832910d2dcc"
+ dependencies = [
+  "defmt",
+- "jiff-core",
+- "jiff-static",
+- "jiff-tzdb-platform",
++ "jiff-core 0.1.0",
++ "jiff-static 0.2.35",
++ "jiff-tzdb-platform 0.1.3",
++ "log",
++ "portable-atomic",
++ "portable-atomic-util",
++ "serde_core",
++ "windows-link",
++]
++
++[[package]]
++name = "jiff"
++version = "1.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
++dependencies = [
++ "jiff-core 1.1.1",
++ "jiff-static 1.1.1",
++ "jiff-tzdb-platform 1.0.0",
+  "log",
+  "portable-atomic",
+  "portable-atomic-util",
+@@ -1411,6 +1446,15 @@ dependencies = [
+  "defmt",
+ ]
+
++[[package]]
++name = "jiff-core"
++version = "1.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
++dependencies = [
++ "log",
++]
++
+ [[package]]
+ name = "jiff-icu"
+ version = "0.2.2"
+@@ -1419,7 +1463,7 @@ checksum = "0e67c2beaae8b10a82d849b9aabb698a43a682f32b17bcdc035d5ecadb44d646"
+ dependencies = [
+  "icu_calendar",
+  "icu_time",
+- "jiff",
++ "jiff 0.2.35",
+ ]
+
+ [[package]]
+@@ -1428,25 +1472,52 @@ version = "0.2.35"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3a69dcb3a21cfb32ce1cd056169337ca284af0766dd766e7878819b251a49204"
+ dependencies = [
+- "jiff-core",
++ "jiff-core 0.1.0",
+  "proc-macro2",
+  "quote",
+  "syn 2.0.119",
+ ]
+
++[[package]]
++name = "jiff-static"
++version = "1.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
++dependencies = [
++ "jiff-core 1.1.1",
++ "proc-macro2",
++ "quote",
++ "syn 3.0.4",
++]
++
+ [[package]]
+ name = "jiff-tzdb"
+ version = "0.1.8"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "142bd39932ad231f10513df9ab62661fead8719872150b7ad02a2df79f4e141e"
+
++[[package]]
++name = "jiff-tzdb"
++version = "1.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
++
+ [[package]]
+ name = "jiff-tzdb-platform"
+ version = "0.1.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
+ dependencies = [
+- "jiff-tzdb",
++ "jiff-tzdb 0.1.8",
++]
++
++[[package]]
++name = "jiff-tzdb-platform"
++version = "1.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
++dependencies = [
++ "jiff-tzdb 1.0.0",
+ ]
+
+ [[package]]
+@@ -1806,7 +1877,7 @@ version = "0.16.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "503fd4c8b0685e5eb32a8276533611f63e3b44768e9e8724e73f6852c2542f82"
+ dependencies = [
+- "jiff",
++ "jiff 0.2.35",
+  "num-traits",
+  "winnow",
+ ]
+@@ -2697,7 +2768,7 @@ dependencies = [
+  "fluent",
+  "icu_calendar",
+  "icu_locale",
+- "jiff",
++ "jiff 0.2.35",
+  "jiff-icu",
+  "libc",
+  "parse_datetime",
+@@ -3303,7 +3374,7 @@ dependencies = [
+  "clap",
+  "filetime",
+  "fluent",
+- "jiff",
++ "jiff 0.2.35",
+  "libc",
+  "parse_datetime",
+  "rustix",
+@@ -3389,7 +3460,7 @@ version = "0.11.0"
+ dependencies = [
+  "clap",
+  "fluent",
+- "jiff",
++ "jiff 0.2.35",
+  "thiserror 2.0.20",
+  "uucore 0.11.0",
+ ]
+@@ -3471,7 +3542,7 @@ dependencies = [
+  "icu_locale",
+  "icu_provider",
+  "itertools",
+- "jiff",
++ "jiff 0.2.35",
+  "jiff-icu",
+  "libc",
+  "md-5",
+diff --git a/Cargo.toml b/Cargo.toml
+index 65f20a9..82c5040 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -125,6 +125,7 @@ stat = { package = "uu_stat", path = "deps/coreutils/src/uu/stat" }
+ uptime = { package = "uu_uptime", path = "deps/coreutils/src/uu/uptime" }
+
+ # Extras for our version
++diffutilslib = { package = "diffutils", path = "deps/diffutils" }
+ findutils = { package = "findutils", path = "deps/findutils" }
+ grep = { package = "uu_grep", path = "deps/grep" }
+ ntfind = { package = "find", path = "deps/ntfind" }
+diff --git a/README.md b/README.md
+index 568058b..d2be61a 100644
+--- a/README.md
++++ b/README.md
+@@ -15,7 +15,8 @@
+ ---
+
+ A Microsoft-maintained build of [uutils/coreutils](https://github.com/uutils/coreutils),
+-[findutils](https://github.com/uutils/findutils), and [grep](https://github.com/uutils/grep) packaged as a
++[findutils](https://github.com/uutils/findutils), [grep](https://github.com/uutils/grep),
++and [diffutils](https://github.com/uutils/diffutils) packaged as a
+ single multi-call binary for Windows. The goal is to make moving between Linux, macOS, WSL,
+ containers, and Windows frictionless: the same commands, flags, and pipelines work the same
+ way, so existing scripts carry over without translation.
+@@ -69,6 +70,7 @@ Legend: ✅ ships and works · ⚠️ ships but conflicts with a built-in ·
+ | `cat`      |  ✅  |       ⚠️        | |
+ | `cp`       |  ✅  |       ⚠️        | |
+ | `date`     |  ⚠️  |       ⚠️        | |
++| `diff`     |  ✅  |       ⚠️        | Use `diff.exe` if `diff` is an alias for `Compare-Object`. |
+ | `dir`      |  🛑  |       🛑        | Conflicts with the built-in DOS command |
+ | `echo`     |  ⚠️  |       ⚠️        | |
+ | `expand`   |  🛑  |       🛑        | Conflicts with the built-in DOS command |
+@@ -102,6 +104,13 @@ Legend: ✅ ships and works · ⚠️ ships but conflicts with a built-in ·
+ | **File permissions**  | Windows uses ACLs, not POSIX permission bits. Permission-based predicates (for example `find -perm`) may behave differently or be unavailable. |
+ | **Symbolic links**    | Reading existing symbolic links works without elevation. Creating new symbolic links requires Developer Mode ([**Settings > System > Advanced**](https://learn.microsoft.com/windows/advanced-settings)) or an elevated terminal. |
+
++### Comparing files
++
++Use `diff.exe -u old.txt new.txt` for a line-by-line comparison with context.
++Use `cmp.exe -s old.bin new.bin` to compare bytes without printing differences.
++Both commands return 0 for identical inputs, 1 for differences and 2 for errors.
++Check `$LASTEXITCODE` in PowerShell or `%ERRORLEVEL%` in CMD.
++
+ ### PowerShell Command Parsing
+
+ The installer integrates itself with interactive PowerShell sessions via `PSReadLine`.
+diff --git a/build.rs b/build.rs
+index 8879eb3..16b4304 100644
+--- a/build.rs
++++ b/build.rs
+@@ -30,7 +30,10 @@ fn generate_uutils_map() {
+         let key = &caps[1];
+         let package = &caps[2];
+
+-        if package == "findutils" {
++        if package == "diffutils" {
++            entries.push(("cmp".into(), "(cmp_uumain, diffutils_uu_app)".into()));
++            entries.push(("diff".into(), "(diff_uumain, diffutils_uu_app)".into()));
++        } else if package == "findutils" {
+             has_findutils = true;
+         } else if package == "uu_sort" {
+             has_sort = true;
+diff --git a/src/main.rs b/src/main.rs
+index 0191371..5ce4220 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -13,6 +13,7 @@ use std::cmp;
+ use std::ffi::{OsStr, OsString};
+ use std::io::{self, Write as _, stderr};
+ use std::path::{Path, PathBuf};
++use std::process::ExitCode;
+ use std::sync::atomic::AtomicU32;
+
+ use clap::Command;
+@@ -312,6 +313,29 @@ fn exit(code: i32) -> ! {
+     }
+ }
+
++// diffutils uses 0 for identical inputs, 1 for differences and 2 for trouble.
++fn diffutils_status(code: ExitCode) -> i32 {
++    if code == ExitCode::SUCCESS {
++        0
++    } else if code == ExitCode::FAILURE {
++        1
++    } else {
++        2
++    }
++}
++
++fn diff_uumain<T: Args>(args: T) -> i32 {
++    diffutils_status(diffutilslib::diff::main(args.peekable()))
++}
++
++fn cmp_uumain<T: Args>(args: T) -> i32 {
++    diffutils_status(diffutilslib::cmp::main(args.peekable()))
++}
++
++fn diffutils_uu_app() -> Command {
++    unreachable!()
++}
++
+ fn find_uumain<T: Args>(args: T) -> i32 {
+     if nthelpers::is_ntfind_invocation() {
+         ntfind::ntfind_main()
+diff --git a/src/pwsh-install-template.ps1 b/src/pwsh-install-template.ps1
+index b627e39..61cdff5 100644
+--- a/src/pwsh-install-template.ps1
++++ b/src/pwsh-install-template.ps1
+@@ -118,6 +118,11 @@ function PSConsoleHostReadLine {
+             continue
+         }
+
++        # Preserve PowerShell's Compare-Object alias. Explicit diff.exe still gets quoting.
++        if ($name -eq 'diff' -and (Test-Path -LiteralPath Alias:diff)) {
++            continue
++        }
++
+         $baseName = $name
+         if ($name.EndsWith('.exe') -or $name.EndsWith('.cmd')) {
+             $baseName = $name.Substring(0, $name.Length - 4)
