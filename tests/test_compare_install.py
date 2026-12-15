@@ -95,6 +95,12 @@ def exercise(names, verify, probe):
     def profile_text():
         return profile.read_text(encoding="utf-8-sig").strip() if profile.is_file() else ""
 
+    def registered():
+        # Restrict the check to the generated list. The alias guard also mentions diff.
+        [entries] = [line.strip() for line in profile_text().splitlines()
+                     if line.strip().startswith("[string[]]@(")]
+        return {entry.strip("'") for entry in entries.removeprefix("[string[]]@(").removesuffix("),").split(",")}
+
     initial = profile_text()
     require(marker not in initial, "Existing integration")
     work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
@@ -146,7 +152,7 @@ def exercise(names, verify, probe):
                 link = app / "bin" / (name + ".exe")
                 wrapper = app / "cmd" / (name + ".cmd")
                 require(link.samefile(exe) and wrapper.samefile(exe), "Wrong hard links")
-                require(f"'{name}'" in profile_text(), "Profile registration")
+                require(name in registered(), "Profile registration")
                 cmd = [os.environ["COMSPEC"], "/d", "/c", name + ".exe", "--help"]
                 require(run("CMD help", cmd, cwd=work, env=env) == run("installed help", [link, "--help"]),
                         "CMD command collision")
@@ -154,10 +160,10 @@ def exercise(names, verify, probe):
             run("installed PowerShell", shell + ["-Command", probe], cwd=work, env=env)
             run("disable", [manager, "disable", first_name], cwd=work)
             require(not (app / f"bin/{first_name}.exe").exists() and not (app / f"cmd/{first_name}.cmd").exists()
-                    and f"'{first_name}'" not in profile_text() and (app / f"bin/{second_name}.exe").samefile(exe),
+                    and first_name not in registered() and second_name in registered() and (app / f"bin/{second_name}.exe").samefile(exe),
                     "Partial disable")
             run("enable", [manager, "enable", first_name], cwd=work)
-            require((app / f"bin/{first_name}.exe").samefile(exe) and f"'{first_name}'" in profile_text(), "Restore")
+            require((app / f"bin/{first_name}.exe").samefile(exe) and first_name in registered(), "Restore")
             print(f"Verified upgrade={upgrade} links, CLI, CMD, PowerShell and manager", flush=True)
         finally:
             if app.exists() and registry(UNINSTALL):

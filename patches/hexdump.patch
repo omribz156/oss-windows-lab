@@ -1,5 +1,5 @@
 diff --git a/src/uu/hexdump/src/hexdump.rs b/src/uu/hexdump/src/hexdump.rs
-index 4bae198..513d811 100644
+index 4bae198..9db7d31 100644
 --- a/src/uu/hexdump/src/hexdump.rs
 +++ b/src/uu/hexdump/src/hexdump.rs
 @@ -14,6 +14,8 @@ use uucore::{
@@ -51,7 +51,17 @@ index 4bae198..513d811 100644
                  Ok(file) => {
                      self.current_file = Some(BufReader::new(file));
                      return true;
-@@ -173,7 +188,7 @@ impl ChainedFileReader {
+@@ -128,6 +143,9 @@ impl ChainedFileReader {
+
+             let seeked = match regular_size {
+                 Some(_) => self.current_file().seek(SeekFrom::Start(remaining)).is_ok(),
++                // Seeking a Windows pipe can report success without consuming input.
++                #[cfg(windows)]
++                None if self.reads_stdin => false,
+                 // A skip past i64::MAX can't be seeked, so it is read instead
+                 None => i64::try_from(remaining)
+                     .is_ok_and(|n| self.current_file().seek(SeekFrom::Current(n)).is_ok()),
+@@ -173,7 +191,7 @@ impl ChainedFileReader {
  }
 
  const ABOUT: &str = "Display file contents in hexadecimal, decimal, octal, or ascii";
@@ -60,7 +70,7 @@ index 4bae198..513d811 100644
 
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  enum DisplayFormat {
-@@ -480,7 +495,7 @@ pub fn uu_app() -> Command {
+@@ -480,7 +498,7 @@ pub fn uu_app() -> Command {
          )
          .arg(
              Arg::new("files")
