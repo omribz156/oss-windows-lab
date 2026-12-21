@@ -21,9 +21,10 @@ def check(multi, old, base):
         path.chmod(0o755)
 
     count = 0
+    names_checked = 0
 
     def compare(cmd, args, data=b"", code=0):
-        nonlocal count
+        nonlocal count, names_checked
         outputs = []
         for entry in ([old / (cmd + suffix)], [multi, cmd], [base / (cmd + suffix)]):
             p = subprocess.run(
@@ -32,6 +33,16 @@ def check(multi, old, base):
             )
             outputs.append((p.returncode, p.stdout, p.stderr))
         count += 1
+        # clap's auto-generated Usage line reflects argv[0] on Windows.
+        # Verify both spellings and compare all remaining output byte-for-byte.
+        if os.name == "nt" and args == ["--help"] and cmd in ("updatedb", "xargs"):
+            standalone = f"Usage: {cmd}.exe ".encode()
+            subcommand = f"Usage: {cmd} ".encode()
+            status, out, err = outputs[1]
+            if out.count(subcommand) != 1 or outputs[0][1].count(standalone) != 1:
+                raise ValueError(f"Unexpected {cmd} usage prefix")
+            outputs[1] = status, out.replace(subcommand, standalone, 1), err
+            names_checked += 1
         if outputs[0][0] != code or not all(o == outputs[0] for o in outputs):
             raise ValueError(f"{cmd} case {count} failed, statuses {[o[0] for o in outputs]}")
         return outputs[0][1]
@@ -59,7 +70,7 @@ def check(multi, old, base):
     if os.name == "posix":
         for cmd in names:
             compare(cmd, [b"\xff"], code=1)
-    print(f"Identical exit status, stdout and stderr across three entry points for {count} cases")
+    print(f"Matched status and both streams for {count} cases, {names_checked} usage prefixes checked separately")
 
 
 if __name__ == "__main__":
