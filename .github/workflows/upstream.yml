@@ -1,0 +1,80 @@
+name: Check compiler and file search on Windows
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.os == 'windows-11-arm' && 'arm64' || 'x64' }}
+          package-manager-cache: false
+      - name: Fetch pinned revisions
+        id: sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-PinnedRevision($folder, $repo, $sha) {
+            git init $folder
+            git -C $folder config core.autocrlf false
+            git -C $folder fetch --depth 1 "https://github.com/$repo.git" $sha
+            git -C $folder checkout --detach FETCH_HEAD
+            if ((git -C $folder rev-parse HEAD) -ne $sha) { throw 'Unexpected revision' }
+          }
+          Get-PinnedRevision commands uutils/findutils 9ce8d113c3833eaaff715d76dcebd7150d795f76
+          Get-PinnedRevision compiler withastro/compiler-rs ae89f86d9f97190b2796761ecf2b75aca599cea9
+      - name: Build and check native Rust utilities
+        working-directory: commands
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $patch = (Resolve-Path ../patches/findutils.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git apply --check $patch
+          git apply $patch
+          git diff --check
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+          $target = "$arch-pc-windows-msvc"
+          rustup target add $target
+          cargo test --quiet --locked --target $target --test multicall
+          cargo build --quiet --locked --target $target --bins
+          python ../tests/find-parity.py "target/$target/debug/findutils.exe" "target/$target/debug"
+      - name: Check Windows compiler linkage and load the native addon
+        if: ${{ !cancelled() && steps.sources.outcome == 'success' }}
+        working-directory: compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $config = (Resolve-Path .cargo/config.toml).Path
+          $block = '[target.aarch64-pc-windows-msvc]' + "`n" + 'rustflags = ["-C", "target-feature=+crt-static"]' + "`n`n"
+          [IO.File]::WriteAllText($config, $block + [IO.File]::ReadAllText($config))
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+          $target = "$arch-pc-windows-msvc"
+          $hostTriple = ((rustc -vV | Select-String '^host: ').Line -split ' ')[1]
+          rustup target add $target
+          rustup component add llvm-tools-preview
+          cargo build --quiet --locked -p astro_napi --features allocator --target $target --release
+          Copy-Item "target/$target/release/astro_napi.dll" native.node
+          $llvm = Join-Path (rustc --print sysroot) "lib/rustlib/$hostTriple/bin/llvm-readobj.exe"
+          $imports = & $llvm --coff-imports native.node
+          if (!($imports -match "^Arch: $arch$")) { throw 'Unexpected native architecture' }
+          if ($imports -match 'Name: VCRUNTIME.*\.dll') { throw 'Runtime dependency remains' }
+          node -e 'const x=require("./native.node").compileAstroSync("<p>example</p>"); if (x.diagnostics.length || !x.code.includes("<p>example</p>")) throw Error("Native compile failed")'
+          Write-Output 'Native compiler loaded and produced the expected markup.'

@@ -1,0 +1,418 @@
+diff --git a/README.md b/README.md
+index 495cccf..e42904b 100644
+--- a/README.md
++++ b/README.md
+@@ -12,6 +12,15 @@ The goal is to be a full drop-in replacement of the original commands.
+ At a terminal, `find` underlines the argument at fault in expression errors; see
+ [Extensions](docs/src/extensions.md#rich-expression-diagnostics).
+
++## Run several utilities from one binary
++
++Build or install just the `findutils` executable with `cargo build --release --bin findutils`
++or `cargo install --path . --bin findutils`. Pass the utility name first, for example
++`findutils find . -name "*.rs"` or `findutils xargs --help`.
++This avoids a name conflict with the built-in `find` command on Windows.
++Use `findutils --list` to see the available utilities. You can also copy or link
++the executable under the name of a utility.
++
+ ## Run the GNU testsuite on rust/findutils:
+
+ ```
+diff --git a/src/cli.rs b/src/cli.rs
+new file mode 100644
+index 0000000..782ba1a
+--- /dev/null
++++ b/src/cli.rs
+@@ -0,0 +1,36 @@
++// Copyright 2017 Google Inc.
++//
++// Use of this source code is governed by a MIT-style
++// license that can be found in the LICENSE file or at
++// https://opensource.org/licenses/MIT.
++
++use std::ffi::OsString;
++
++/// Collect the process arguments as UTF-8 strings.
++///
++/// Unlike `std::env::args`, which panics on a non-UTF-8 argument, this reads the
++/// arguments with `args_os` and reports the first invalid one as an error so the
++/// caller can exit gracefully instead of aborting (#816).
++pub fn collect_utf8_args(args: impl Iterator<Item = OsString>) -> Result<Vec<String>, OsString> {
++    args.map(OsString::into_string).collect()
++}
++
++pub fn run(
++    name: impl FnOnce() -> &'static str,
++    args: impl Iterator<Item = OsString>,
++    main: fn(&[&str]) -> i32,
++) -> ! {
++    let args = match collect_utf8_args(args) {
++        Ok(args) => args,
++        Err(invalid) => {
++            let name = name();
++            eprintln!(
++                "{name}: invalid (non-UTF-8) argument: {}",
++                invalid.to_string_lossy()
++            );
++            std::process::exit(1);
++        }
++    };
++    let strs: Vec<&str> = args.iter().map(String::as_str).collect();
++    std::process::exit(main(&strs));
++}
+diff --git a/src/find/main.rs b/src/find/main.rs
+index b9e4eda..0f663e8 100644
+--- a/src/find/main.rs
++++ b/src/find/main.rs
+@@ -4,16 +4,8 @@
+ // license that can be found in the LICENSE file or at
+ // https://opensource.org/licenses/MIT.
+
+-use std::ffi::OsString;
+-
+-/// Collect the process arguments as UTF-8 strings.
+-///
+-/// Unlike `std::env::args`, which panics on a non-UTF-8 argument, this reads the
+-/// arguments with `args_os` and reports the first invalid one as an error so the
+-/// caller can exit gracefully instead of aborting (#816).
+-fn collect_utf8_args(args: impl Iterator<Item = OsString>) -> Result<Vec<String>, OsString> {
+-    args.map(OsString::into_string).collect()
+-}
++#[path = "../cli.rs"]
++mod cli;
+
+ fn main() {
+     // Ignores the SIGPIPE signal.
+@@ -21,25 +13,14 @@ fn main() {
+     // the downstream software of the standard output stream closes the pipe and triggers a panic.
+     uucore::panic::mute_sigpipe_panic();
+
+-    let args = match collect_utf8_args(std::env::args_os()) {
+-        Ok(args) => args,
+-        Err(invalid) => {
+-            eprintln!(
+-                "{}: invalid (non-UTF-8) argument: {}",
+-                findutils::find::program_name(),
+-                invalid.to_string_lossy()
+-            );
+-            std::process::exit(1);
+-        }
+-    };
+-    let strs: Vec<&str> = args.iter().map(std::convert::AsRef::as_ref).collect();
+-    let deps = findutils::find::StandardDependencies::new();
+-    std::process::exit(findutils::find::find_main(&strs, &deps));
++    cli::run(findutils::find::program_name, std::env::args_os(), |args| {
++        findutils::find::find_main(args, &findutils::find::StandardDependencies::new())
++    });
+ }
+
+ #[cfg(test)]
+ mod tests {
+-    use super::collect_utf8_args;
++    use super::cli::collect_utf8_args;
+     use std::ffi::OsString;
+
+     #[test]
+diff --git a/src/locate/main.rs b/src/locate/main.rs
+index f101365..33133e9 100644
+--- a/src/locate/main.rs
++++ b/src/locate/main.rs
+@@ -2,22 +2,13 @@
+ // license that can be found in the LICENSE file or at
+ // https://opensource.org/licenses/MIT.
+
++#[path = "../cli.rs"]
++mod cli;
++
+ fn main() {
+-    // `std::env::args` panics on a non-UTF-8 argument, so read the arguments
+-    // with `args_os` and report the first invalid one instead of aborting.
+-    let args = match std::env::args_os()
+-        .map(std::ffi::OsString::into_string)
+-        .collect::<Result<Vec<String>, _>>()
+-    {
+-        Ok(args) => args,
+-        Err(invalid) => {
+-            eprintln!(
+-                "locate: invalid (non-UTF-8) argument: {}",
+-                invalid.to_string_lossy()
+-            );
+-            std::process::exit(1);
+-        }
+-    };
+-    let strs: Vec<&str> = args.iter().map(std::convert::AsRef::as_ref).collect();
+-    std::process::exit(findutils::locate::locate_main(strs.as_slice()));
++    cli::run(
++        || "locate",
++        std::env::args_os(),
++        findutils::locate::locate_main,
++    );
+ }
+diff --git a/src/main.rs b/src/main.rs
+new file mode 100644
+index 0000000..b8714b5
+--- /dev/null
++++ b/src/main.rs
+@@ -0,0 +1,74 @@
++// Use of this source code is governed by a MIT-style
++// license that can be found in the LICENSE file or at
++// https://opensource.org/licenses/MIT.
++
++mod cli;
++
++use std::ffi::OsStr;
++use std::io::{self, Write};
++use std::path::Path;
++
++type Utility = (&'static str, fn(&[&str]) -> i32);
++
++const UTILITIES: &[Utility] = &[
++    ("find", |args| {
++        uucore::panic::mute_sigpipe_panic();
++        findutils::find::find_main(args, &findutils::find::StandardDependencies::new())
++    }),
++    ("locate", findutils::locate::locate_main),
++    ("updatedb", findutils::updatedb::updatedb_main),
++    ("xargs", findutils::xargs::xargs_main),
++];
++
++fn utility(name: &OsStr) -> Option<Utility> {
++    UTILITIES.iter().copied().find(|(key, _)| name == *key)
++}
++
++fn main() -> io::Result<()> {
++    let mut args = std::env::args_os().peekable();
++    let alias = args.peek().and_then(|binary| {
++        let path = Path::new(binary);
++        if cfg!(windows) {
++            path.file_stem()
++        } else {
++            path.file_name()
++        }
++    });
++    if let Some((name, run)) = alias.and_then(utility) {
++        cli::run(|| name, args, run);
++    }
++
++    args.next();
++    let Some(command) = args.peek() else {
++        writeln!(io::stderr(), "Usage: findutils <utility> [arguments...]")?;
++        std::process::exit(1);
++    };
++    if let Some((name, run)) = utility(command) {
++        uucore::set_utility_is_second_arg();
++        cli::run(|| name, args, run);
++    }
++    match command.to_str() {
++        Some("--version") => writeln!(io::stdout(), "findutils {}", env!("CARGO_PKG_VERSION")),
++        Some("-h" | "--help" | "--list") => {
++            let mut out = io::stdout().lock();
++            if command != "--list" {
++                writeln!(
++                    out,
++                    "Usage: findutils <utility> [arguments...]\nAvailable utilities:"
++                )?;
++            }
++            for (name, _) in UTILITIES {
++                writeln!(out, "{name}")?;
++            }
++            Ok(())
++        }
++        _ => {
++            writeln!(
++                io::stderr(),
++                "findutils: unknown utility '{}'",
++                command.to_string_lossy()
++            )?;
++            std::process::exit(1);
++        }
++    }
++}
+diff --git a/src/updatedb/main.rs b/src/updatedb/main.rs
+index 247507c..805304f 100644
+--- a/src/updatedb/main.rs
++++ b/src/updatedb/main.rs
+@@ -2,22 +2,13 @@
+ // license that can be found in the LICENSE file or at
+ // https://opensource.org/licenses/MIT.
+
++#[path = "../cli.rs"]
++mod cli;
++
+ fn main() {
+-    // `std::env::args` panics on a non-UTF-8 argument, so read the arguments
+-    // with `args_os` and report the first invalid one instead of aborting.
+-    let args = match std::env::args_os()
+-        .map(std::ffi::OsString::into_string)
+-        .collect::<Result<Vec<String>, _>>()
+-    {
+-        Ok(args) => args,
+-        Err(invalid) => {
+-            eprintln!(
+-                "updatedb: invalid (non-UTF-8) argument: {}",
+-                invalid.to_string_lossy()
+-            );
+-            std::process::exit(1);
+-        }
+-    };
+-    let strs: Vec<&str> = args.iter().map(std::convert::AsRef::as_ref).collect();
+-    std::process::exit(findutils::updatedb::updatedb_main(strs.as_slice()));
++    cli::run(
++        || "updatedb",
++        std::env::args_os(),
++        findutils::updatedb::updatedb_main,
++    );
+ }
+diff --git a/src/xargs/main.rs b/src/xargs/main.rs
+index 6ae4393..88c8e5b 100644
+--- a/src/xargs/main.rs
++++ b/src/xargs/main.rs
+@@ -4,26 +4,13 @@
+ // license that can be found in the LICENSE file or at
+ // https://opensource.org/licenses/MIT.
+
++#[path = "../cli.rs"]
++mod cli;
++
+ fn main() {
+-    // `std::env::args` panics on a non-UTF-8 argument, so read the arguments
+-    // with `args_os` and report the first invalid one instead of aborting.
+-    let args = match std::env::args_os()
+-        .map(std::ffi::OsString::into_string)
+-        .collect::<Result<Vec<String>, _>>()
+-    {
+-        Ok(args) => args,
+-        Err(invalid) => {
+-            eprintln!(
+-                "xargs: invalid (non-UTF-8) argument: {}",
+-                invalid.to_string_lossy()
+-            );
+-            std::process::exit(1);
+-        }
+-    };
+-    std::process::exit(findutils::xargs::xargs_main(
+-        &args
+-            .iter()
+-            .map(std::convert::AsRef::as_ref)
+-            .collect::<Vec<&str>>(),
+-    ))
++    cli::run(
++        || "xargs",
++        std::env::args_os(),
++        findutils::xargs::xargs_main,
++    );
+ }
+diff --git a/tests/multicall.rs b/tests/multicall.rs
+new file mode 100644
+index 0000000..f940ba6
+--- /dev/null
++++ b/tests/multicall.rs
+@@ -0,0 +1,108 @@
++// Use of this source code is governed by a MIT-style
++// license that can be found in the LICENSE file or at
++// https://opensource.org/licenses/MIT.
++
++use assert_cmd::Command;
++use rstest::rstest;
++
++fn findutils() -> Command {
++    Command::new(env!("CARGO_BIN_EXE_findutils"))
++}
++
++#[rstest]
++#[case("find", env!("CARGO_BIN_EXE_find"))]
++#[case("locate", env!("CARGO_BIN_EXE_locate"))]
++#[case("updatedb", env!("CARGO_BIN_EXE_updatedb"))]
++#[case("xargs", env!("CARGO_BIN_EXE_xargs"))]
++fn dispatches_to_each_utility(#[case] name: &str, #[case] binary: &str) {
++    let expected = Command::new(binary).arg("--version").output().unwrap();
++    assert!(expected.status.success());
++    findutils()
++        .args([name, "--version"])
++        .assert()
++        .success()
++        .stdout(expected.stdout)
++        .stderr(expected.stderr);
++}
++
++#[test]
++fn find_preserves_arguments_and_status() {
++    let dir = tempfile::tempdir().unwrap();
++    let path = "a file";
++    std::fs::write(dir.path().join(path), "").unwrap();
++    findutils()
++        .current_dir(dir.path())
++        .args(["find", path, "-print0"])
++        .assert()
++        .success()
++        .stdout(b"a file\0".to_vec());
++    let failed = findutils()
++        .current_dir(dir.path())
++        .args(["find", "missing"])
++        .assert()
++        .code(1);
++    assert!(failed.get_output().stderr.starts_with(b"find: "));
++}
++
++#[test]
++fn rejects_unknown_utility() {
++    findutils().arg("testing-commandline").assert().failure();
++}
++
++#[cfg(unix)]
++#[test]
++fn invalid_utf8_is_an_error() {
++    use std::os::unix::ffi::OsStrExt;
++    findutils()
++        .arg("find")
++        .arg(std::ffi::OsStr::from_bytes(b"\xff"))
++        .assert()
++        .code(1);
++}
++
++#[test]
++fn dispatches_by_executable_name() {
++    let dir = tempfile::tempdir().unwrap();
++    let path = dir
++        .path()
++        .join(format!("find{}", std::env::consts::EXE_SUFFIX));
++    std::fs::copy(env!("CARGO_BIN_EXE_findutils"), &path).unwrap();
++    Command::new(path)
++        .arg("--version")
++        .assert()
++        .success()
++        .stdout(format!("find {}\n", env!("CARGO_PKG_VERSION")));
++}
++
++#[test]
++fn usage_and_version() {
++    findutils().assert().failure();
++    findutils().arg("--help").assert().success();
++    findutils()
++        .arg("--version")
++        .assert()
++        .success()
++        .stdout(format!("findutils {}\n", env!("CARGO_PKG_VERSION")));
++}
++
++#[cfg(any(unix, windows))]
++#[test]
++fn broken_pipe_is_an_error() {
++    let (reader, writer) = std::io::pipe().unwrap();
++    drop(reader);
++    let output = std::process::Command::new(env!("CARGO_BIN_EXE_findutils"))
++        .arg("--help")
++        .stdout(writer)
++        .output()
++        .unwrap();
++    assert_eq!(output.status.code(), Some(1));
++}
++
++#[test]
++fn lists_only_public_utilities() {
++    findutils()
++        .arg("--list")
++        .assert()
++        .success()
++        .stdout("find\nlocate\nupdatedb\nxargs\n");
++}
