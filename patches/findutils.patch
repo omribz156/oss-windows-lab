@@ -304,10 +304,10 @@ index 6ae4393..88c8e5b 100644
  }
 diff --git a/tests/multicall.rs b/tests/multicall.rs
 new file mode 100644
-index 0000000..f940ba6
+index 0000000..cd2604b
 --- /dev/null
 +++ b/tests/multicall.rs
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,119 @@
 +// Use of this source code is governed by a MIT-style
 +// license that can be found in the LICENSE file or at
 +// https://opensource.org/licenses/MIT.
@@ -376,6 +376,10 @@ index 0000000..f940ba6
 +    let path = dir
 +        .path()
 +        .join(format!("find{}", std::env::consts::EXE_SUFFIX));
++    // Use a symlink on Unix so a concurrent fork cannot inherit an open writer.
++    #[cfg(unix)]
++    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_findutils"), &path).unwrap();
++    #[cfg(not(unix))]
 +    std::fs::copy(env!("CARGO_BIN_EXE_findutils"), &path).unwrap();
 +    Command::new(path)
 +        .arg("--version")
@@ -397,9 +401,16 @@ index 0000000..f940ba6
 +
 +#[cfg(any(unix, windows))]
 +#[test]
-+fn broken_pipe_is_an_error() {
-+    let (reader, writer) = std::io::pipe().unwrap();
-+    drop(reader);
++fn stdout_write_failure_is_an_error() {
++    // Parallel forks can briefly keep a dropped pipe reader alive on Unix.
++    #[cfg(unix)]
++    let writer = {
++        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
++        socket.shutdown(std::net::Shutdown::Write).unwrap();
++        std::os::fd::OwnedFd::from(socket)
++    };
++    #[cfg(windows)]
++    let (_, writer) = std::io::pipe().unwrap();
 +    let output = std::process::Command::new(env!("CARGO_BIN_EXE_findutils"))
 +        .arg("--help")
 +        .stdout(writer)
