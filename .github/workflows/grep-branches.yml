@@ -1,0 +1,106 @@
+name: Check grep changes on Windows and Cygwin
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify grep main and the combined tree for 285, 288 and 289
+        id: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $url = 'https://github.com/uutils/grep.git'
+          $base = '657f22c8dd41fb1b3c7d385630640bbed7745d78'
+          $heads = @(
+            '46cf59d13c4b3a5b2c3aa5f0b3801cc33efae4ec',
+            'c8b3ac83fe16ddf9066e4c15ee815015a247ad51',
+            'c14da35ec2b4e416ecf01f1d908afaf5fba90c64'
+          )
+          git init upstream
+          git -C upstream config core.autocrlf false
+          git -C upstream fetch --depth=1 --no-tags $url $base
+          git -C upstream checkout --detach FETCH_HEAD
+          if ((git -C upstream rev-parse HEAD) -ne $base) { throw 'Wrong base' }
+          foreach ($head in $heads) {
+            git -C upstream fetch --no-tags --depth=4 $url $head
+            if ((git -C upstream rev-parse FETCH_HEAD) -ne $head) { throw 'Wrong change' }
+            $from = if ($head -eq $heads[0]) { '11d1c3063a16d4c5d62f9353c768a73e12568fab' } else { $base }
+            git -C upstream diff --output=../one.patch $from $head
+            git -C upstream apply --index ../one.patch
+          }
+          git -C upstream diff --cached --check
+          if ((git -C upstream write-tree) -ne '413986bc6f1309d3ca2a3f3ea40cf61bd0c9482f') { throw 'Unexpected tree' }
+      - name: Test the native grep executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup target add $env:TARGET
+          cd upstream
+          cargo build --locked --target $env:TARGET --bin grep
+          python ../tests/grep_offsets.py target/$env:TARGET/debug/grep.exe
+          cargo test --locked --target $env:TARGET --test test_grep -- max_count_rewinds_seekable_stdin crlf_ dash_u_keeps_cr
+      - name: Prepare the Cygwin dependency
+        if: ${{ !cancelled() && steps.source.outcome == 'success' && matrix.os == 'windows-2025' }}
+        id: dependency
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $walk = 'b060d3a17dc1cae51281120a711aa24c55487899'
+          git init walk
+          git -C walk config core.autocrlf false
+          git -C walk fetch --no-tags --depth=1 https://github.com/BurntSushi/walkdir.git $walk
+          git -C walk checkout --detach FETCH_HEAD
+          if ((git -C walk rev-parse HEAD) -ne $walk) { throw 'Wrong dependency' }
+          $patch = (Resolve-Path patches/walk-cygwin.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace([Environment]::NewLine, [string][char]10))
+          git -C walk apply --index $patch
+          git -C walk diff --cached --check
+          if ((git -C walk write-tree) -ne '8c17af834e19fce5b5ec77a4b688dd8a6b17157c') { throw 'Unexpected dependency tree' }
+      - name: Reproduce the Cygwin compile error and test recursive grep
+        if: ${{ !cancelled() && steps.dependency.outcome == 'success' }}
+        shell: 'C:\msys64\usr\bin\bash.exe --login -eo pipefail {0}'
+        env:
+          CHERE_INVOKING: '1'
+        run: |
+          pacman -Sy --noconfirm --needed rust
+          rustc -Vv
+          cd upstream
+          export CARGO_TARGET_DIR="$PWD/target-msys"
+          export CARGO_BUILD_TARGET=x86_64-pc-cygwin
+          if cargo build --locked --bin grep >../control.log 2>&1; then exit 1; fi
+          test "$(grep -c 'error\[E0425\].*cannot find function .imp.' ../control.log)" = 3
+          grep -q 'walkdir-3.1.1/src/os/unix/dirent.rs' ../control.log
+          echo "Confirmed three missing directory entry implementations"
+          printf '\n[patch.crates-io]\nwalkdir = { path = "../walk" }\n' >>Cargo.toml
+          sed -i '/^name = "walkdir"$/{n; /^version = "3.1.1"$/{n;N;d;}}' Cargo.lock
+          cargo build --locked --bin grep
+          exe="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/debug/grep.exe"
+          mkdir -p "sample/deep directory" "sample/empty"
+          printf 'a\nneedle\n' >"sample/deep directory/input"
+          printf 'other\n' >sample/another
+          test "$("$exe" -rn needle sample)" = "sample/deep directory/input:2:needle"
+          echo "Cygwin recursive lookup passed"
+          cargo test --locked --quiet

@@ -1,0 +1,40 @@
+diff --git a/src/os/unix/dirent.rs b/src/os/unix/dirent.rs
+index a4df8af..9602aa7 100644
+--- a/src/os/unix/dirent.rs
++++ b/src/os/unix/dirent.rs
+@@ -112,6 +112,7 @@ impl<'a> RawDirEntry<'a> {
+         // entries, and it's not clear how to account for that.
+         #[cfg(any(
+             target_os = "android",
++            target_os = "cygwin",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+             target_os = "haiku",
+@@ -143,6 +144,7 @@ impl<'a> RawDirEntry<'a> {
+         // is DT_UNKNOWN.
+         #[cfg(any(
+             target_os = "android",
++            target_os = "cygwin",
+             target_os = "emscripten",
+             target_os = "dragonfly",
+             target_os = "freebsd",
+@@ -189,6 +191,7 @@ impl<'a> RawDirEntry<'a> {
+         // This implementation uses the d_ino field.
+         #[cfg(any(
+             target_os = "android",
++            target_os = "cygwin",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+             target_vendor = "apple",
+diff --git a/src/os/unix/errno.rs b/src/os/unix/errno.rs
+index 43886d4..b92f9f8 100644
+--- a/src/os/unix/errno.rs
++++ b/src/os/unix/errno.rs
+@@ -21,6 +21,7 @@ unsafe extern "C" {
+             target_os = "netbsd",
+             target_os = "openbsd",
+             target_os = "android",
++            target_os = "cygwin",
+             target_os = "hermit",
+         ),
+         link_name = "__errno"
