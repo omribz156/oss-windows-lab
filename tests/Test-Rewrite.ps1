@@ -20,6 +20,7 @@ $body = $sourceText.Replace("'!!COREUTILS!!'", $names).Replace('!!CMDDIR!!', $cm
 $reader = '[Microsoft.PowerShell.PSConsoleReadLine]::ReadLine($host.Runspace, $ExecutionContext, $lastRunStatus)'
 if (!$body.Contains($reader)) { throw 'Unexpected reader' }
 $body = $body.Replace($reader, '$script:sample')
+function PSConsoleHostReadLine { $script:sample }
 . ([scriptblock]::Create($body))
 $checks = 0
 $failedBefore = 0

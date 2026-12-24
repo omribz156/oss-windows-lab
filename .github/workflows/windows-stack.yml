@@ -1,0 +1,60 @@
+name: Check Windows commands and PowerShell together
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch pinned Microsoft and upstream sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-Revision($dir, $url, $sha) {
+            git init $dir
+            git -C $dir config core.autocrlf false
+            git -C $dir remote add origin $url
+            git -C $dir fetch --depth 1 origin $sha
+            git -C $dir checkout --detach FETCH_HEAD
+            if ((git -C $dir rev-parse HEAD) -ne $sha) { throw 'Wrong revision' }
+          }
+          Get-Revision source https://github.com/microsoft/coreutils.git b8c356bd596d93b49f1fa2f839982a151293f02d
+          git -C source -c core.autocrlf=false submodule update --init --recursive --depth 1
+          if ((git -C source/deps/coreutils rev-parse HEAD) -ne '1c5cd93cc1b2f59d44fb08c6161d9776a874449c') { throw 'Unexpected coreutils commit' }
+          Get-Revision source/deps/sed https://github.com/uutils/sed.git 3b464d115afddedf2271ff7b3d9564aa2103d752
+          git -C source fetch --no-tags --depth=1 origin 9233b38b2f52ef579732f3b732aa46ce6710e516
+          python tests/prepare_stack.py
+      - name: Build the combined release binary
+        working-directory: source
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.101.0 --profile minimal --component rust-src --no-self-update
+          $env:RUSTUP_TOOLCHAIN = '1.101.0'
+          rustup target add $env:TARGET
+          rustc -Vv
+          $env:RUSTC_BOOTSTRAP = '1'
+          cargo build --locked --config .cargo/release.toml --release --target $env:TARGET --bin coreutils
+      - name: Verify commands, fresh install, upgrades and profile reload
+        run: python tests/test_stack.py
