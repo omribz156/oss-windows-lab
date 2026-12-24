@@ -1,0 +1,64 @@
+name: Cygwin terminal allocation
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Pin the test library
+        shell: pwsh
+        run: |
+          $rev = '9abc6e47fadcb0db1fd69bbd598c660ca270780d'
+          git init upstream
+          git -C upstream config core.autocrlf false
+          git -C upstream fetch --no-tags --depth=1 https://github.com/uutils/coreutils.git $rev
+          git -C upstream checkout --detach FETCH_HEAD
+          if ((git -C upstream rev-parse HEAD) -ne $rev) { throw 'Wrong upstream' }
+      - name: Check that concurrent live pairs have distinct replica paths
+        shell: 'C:\msys64\usr\bin\bash.exe --login -eo pipefail {0}'
+        env:
+          CHERE_INVOKING: '1'
+        run: |
+          pacman -Sy --noconfirm --needed rust patch
+          cd upstream
+          export CARGO_HOME="$PWD/cargo-home" CARGO_BUILD_TARGET=x86_64-pc-cygwin
+          apply_check() {
+            tr -d '\r' < "../patches/$1.patch" | patch --batch --fuzz=0 -p1
+            echo "$2  tests/uutests/src/lib/util.rs" | sha256sum -c -
+          }
+          build() {
+            if ! cargo test --locked --quiet -p uutests --lib --no-run >../build.log 2>&1; then
+              grep -Eo '^error\[E[0-9]{4}\]' ../build.log | sort | uniq -c || :
+              exit 1
+            fi
+          }
+          check() {
+            result=0
+            timeout --kill-after=5s 30s cargo test --locked --offline --quiet -p uutests --lib "$@" >../results.log 2>&1 || result=$?
+            grep '^test result:' ../results.log || :
+            return "$result"
+          }
+          case_name=parallel_pty_allocations_are_distinct
+          apply_check pty-regression 29b50b0e9b422d2487597859ab8df6721e5af5dfc81d1c5a6ee81bc492a1a1f1
+          build
+          if check "$case_name"; then exit 1; else test "$?" = 101; fi
+          grep -q '0 passed; 1 failed' ../results.log
+          grep -q 'assertion .*left != right.* failed' ../results.log
+          echo 'Reproduced duplicate replica path'
+          apply_check uutests-cygwin c36ff1e10e693cdcc171e39ebaeb52f40fe79d6ccbb5efb2eebf74d1135b0b7d
+          build
+          for i in {1..8}; do
+            check "$case_name"
+            grep -q '1 passed; 0 failed' ../results.log
+          done
+          check

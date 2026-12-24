@@ -1,0 +1,30 @@
+diff --git a/tests/uutests/src/lib/util.rs b/tests/uutests/src/lib/util.rs
+index 0326d55..ff70a94 100644
+--- a/tests/uutests/src/lib/util.rs
++++ b/tests/uutests/src/lib/util.rs
+@@ -3554,6 +3554,25 @@ mod tests {
+     // spell-checker:ignore (tests) asdfsadfa
+     use super::*;
+
++    #[cfg(target_os = "cygwin")]
++    #[test]
++    fn parallel_pty_allocations_are_distinct() {
++        let barrier = std::sync::Barrier::new(2);
++        let open = || {
++            barrier.wait();
++            pty_path()
++        };
++        for _ in 0..8 {
++            std::thread::scope(|scope| {
++                let handle = scope.spawn(open);
++                let first = open();
++                let second = handle.join().unwrap();
++                // Keep both pairs open so their names cannot be reused.
++                std::assert_ne!(first.0, second.0);
++            });
++        }
++    }
++
+     #[test]
+     fn test_resolve_tests_binary() {
+         let exe = |name: &str| format!("{name}{}", env::consts::EXE_SUFFIX);
