@@ -1,0 +1,52 @@
+name: Test long listings with synthetic account names
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the fork used by Microsoft and the upstream change
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $fork = '1c5cd93cc1b2f59d44fb08c6161d9776a874449c'
+          $change = '9994963ef614ac1d5cde89725cbc4a740a9ff6b4'
+          git init fork
+          git -C fork config core.autocrlf false
+          git -C fork fetch --depth=1 --no-tags https://github.com/microsoft/uutils-coreutils.git $fork
+          git -C fork checkout --detach FETCH_HEAD
+          if ((git -C fork rev-parse HEAD) -ne $fork) { throw 'Wrong revision' }
+          git -C fork fetch --depth=5 --no-tags https://github.com/uutils/coreutils.git $change
+          if ((git -C fork rev-parse FETCH_HEAD) -ne $change) { throw 'Wrong PR revision' }
+      - name: Check 15 formats before and after adapting uutils coreutils PR 17718
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup target add $env:TARGET
+          cd fork
+          foreach ($version in @('base','patch')) {
+            python ../tests/ls_width.py prepare $version
+            cargo build --target $env:TARGET --locked -p uu_ls --bin ls
+            python ../tests/ls_width.py measure $version target/$env:TARGET/debug/ls.exe
+          }
