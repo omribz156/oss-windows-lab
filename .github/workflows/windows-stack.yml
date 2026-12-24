@@ -22,6 +22,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: never
       LANG: en_US.UTF-8
+      CHECK_FINAL_RECORD: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -42,7 +43,7 @@ jobs:
           Get-Revision source https://github.com/microsoft/coreutils.git b8c356bd596d93b49f1fa2f839982a151293f02d
           git -C source -c core.autocrlf=false submodule update --init --recursive --depth 1
           if ((git -C source/deps/coreutils rev-parse HEAD) -ne '1c5cd93cc1b2f59d44fb08c6161d9776a874449c') { throw 'Unexpected coreutils commit' }
-          Get-Revision source/deps/sed https://github.com/uutils/sed.git 3b464d115afddedf2271ff7b3d9564aa2103d752
+          Get-Revision source/deps/sed https://github.com/uutils/sed.git 26e994739528233d1d0b8a1fbe569d85bbdff4aa
           git -C source fetch --no-tags --depth=1 origin 9233b38b2f52ef579732f3b732aa46ce6710e516
           python tests/prepare_stack.py
       - name: Build the combined release binary

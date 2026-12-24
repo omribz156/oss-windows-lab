@@ -15,7 +15,7 @@ CHANGES = (
     (206, "473f35e75873d8be5e1a8b018db550386c8a90b8"),
 )
 EXPECTED = {
-    "Cargo.lock": "865484d894efa8288a47d821022fac574177897d",
+    "Cargo.lock": "c611ab964be89b5dd9a3af1146afe52409068535",
     "Cargo.toml": "92a08f882f2f405e8082726f3109978fa5bcd2b3",
     "build.rs": "4dcd1ed2fffa742edcae4445ca7e5966c31e5ea4",
     "src/clipboard.rs": "4d9bebfbfcd9134074c90d0c4ce0a86ee138eeb2",
@@ -44,9 +44,11 @@ def prepare(source):
             patch.write_bytes(git("diff", "--full-index", base, revision, "--",
                                   "src/", "Cargo.toml", "build.rs"))
             git("apply", "--index", "--3way", patch)
-        patch.write_bytes(Path("patches/sed-dispatch.patch").read_bytes().replace(b"\r\n", b"\n"))
-        git("apply", "--check", "--index", patch)
-        git("apply", "--index", patch)
+        patch.write_bytes(Path("patches/sed-submodule.patch").read_bytes().replace(b"\r\n", b"\n"))
+        # The workflow already checked out sed. Apply just the build changes.
+        build = ("--include=Cargo.toml", "--include=Cargo.lock", "--include=build.rs")
+        git("apply", "--check", "--index", *build, patch)
+        git("apply", "--index", *build, patch)
     git("diff", "--cached", "--check")
     changed = git("diff", "--cached", "--name-only").decode().splitlines()
     actual = {path: git("rev-parse", ":" + path).decode().strip() for path in changed}
