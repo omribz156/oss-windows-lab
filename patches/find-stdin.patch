@@ -1,0 +1,12 @@
+diff --git a/src/find/mod.rs b/src/find/mod.rs
+index 3a6d5cc..c7fecbc 100644
+--- a/src/find/mod.rs
++++ b/src/find/mod.rs
+@@ -203,6 +203,3 @@ impl Files0Paths {
+         let (reader, source): (Box<dyn BufRead>, _) = if name == "-" {
+-            (
+-                Box::new(BufReader::new(io::stdin())),
+-                "(standard input)".to_string(),
+-            )
++            (Box::new(io::stdin().lock()), "(standard input)".to_string())
+         } else {

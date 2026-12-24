@@ -1,0 +1,66 @@
+name: Verify find stdin on Windows
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and exercise the find stdin on Windows command
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-Revision($dir, $url, $sha) {
+            git init $dir
+            git -C $dir config core.autocrlf false
+            git -C $dir remote add origin $url
+            git -C $dir fetch --depth 1 origin $sha
+            git -C $dir checkout --detach FETCH_HEAD
+            if ((git -C $dir rev-parse HEAD) -ne $sha) { throw 'Wrong revision' }
+          }
+          rustup toolchain install 1.101.0 --profile minimal --component clippy --no-self-update
+          rustup target add $env:TARGET --toolchain 1.101.0
+          $env:RUSTUP_TOOLCHAIN = '1.101.0'
+          $patch = (Resolve-Path patches/find-stdin.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          $url = 'https://github.com/uutils/findutils.git'
+          Get-Revision upstream $url e87bdb0cc5c3176217a95affc909da56c433c092
+          Get-Revision docs $url 1f2d0c0788156f70456116bb84489dd79c2fccbb
+          foreach ($dir in @('upstream', 'docs')) {
+            $common = @('--locked', '--manifest-path', "$dir/Cargo.toml", '--target', $env:TARGET)
+            $PSNativeCommandUseErrorActionPreference = $false
+            $messages = cargo clippy @common --all-targets -- -D warnings 2>&1 | Out-String
+            $status = $LASTEXITCODE
+            $PSNativeCommandUseErrorActionPreference = $true
+            if ($status -eq 0 -or $messages -notmatch 'bufreader_stdin' -or $messages -notmatch 'BufReader::new\(io::stdin\(\)\)') {
+              throw "Unexpected baseline for $dir"
+            }
+            Write-Output "Reproduced bufreader_stdin on $dir."
+            git -C $dir apply --check $patch
+            git -C $dir apply $patch
+            git -C $dir diff --check
+            cargo clippy @common --all-targets -- -D warnings
+            cargo test @common --test test_find files0_
+            Write-Output "Checked Clippy and files0-from on $dir."
+          }
