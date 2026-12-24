@@ -1,0 +1,36 @@
+diff --git a/src/uu/yes/src/yes.rs b/src/uu/yes/src/yes.rs
+index 23df147..2aa5b91 100644
+--- a/src/uu/yes/src/yes.rs
++++ b/src/uu/yes/src/yes.rs
+@@ -26,6 +26,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+     let mut buffer = args_into_buffer(matches.get_many::<OsString>("STRING").unwrap());
+-    // On the platform OsStr is not &[u8], reject invalid utf8
+-    // todo: accept invalid utf8 on safe output type
+     #[cfg(windows)]
+-    std::str::from_utf8(&buffer).map_err(|e| USimpleError::new(1, format!("{e}")))?;
++    {
++        use std::io::{IsTerminal, stdout};
++
++        // The Windows console requires UTF-8. Files and pipes can accept the original bytes.
++        if stdout().is_terminal() {
++            std::str::from_utf8(&buffer).map_err(|e| USimpleError::new(1, format!("{e}")))?;
++        }
++    }
+
+diff --git a/tests/by-util/test_yes.rs b/tests/by-util/test_yes.rs
+index 4b8fee0..eea0b30 100644
+--- a/tests/by-util/test_yes.rs
++++ b/tests/by-util/test_yes.rs
+@@ -141 +141,12 @@ fn test_non_utf8() {
+ }
++
++#[test]
++#[cfg(windows)]
++fn test_unpaired_surrogate_to_pipe() {
++    use std::ffi::OsString;
++    use std::os::windows::ffi::OsStringExt;
++
++    let arg = OsString::from_wide(&[0xd800]);
++    let line = [arg.as_encoded_bytes(), b" bar\n"].concat();
++    run(&[arg.as_os_str(), OsStr::new("bar")], &line.repeat(5000));
++}
