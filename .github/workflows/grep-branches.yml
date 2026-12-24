@@ -85,9 +85,10 @@ jobs:
         env:
           CHERE_INVOKING: '1'
         run: |
-          pacman -Sy --noconfirm --needed rust
+          pacman -Sy --noconfirm --needed rust patch
           rustc -Vv
           cd upstream
+          export CARGO_HOME="$PWD/cargo-home"
           export CARGO_TARGET_DIR="$PWD/target-msys"
           export CARGO_BUILD_TARGET=x86_64-pc-cygwin
           if cargo build --locked --bin grep >../control.log 2>&1; then exit 1; fi
@@ -103,4 +104,39 @@ jobs:
           printf 'other\n' >sample/another
           test "$("$exe" -rn needle sample)" = "sample/deep directory/input:2:needle"
           echo "Cygwin recursive lookup passed"
-          cargo test --locked --quiet
+          cp ../tests/pty_pairs.rs tests/
+          check_terminals() {
+            local failed=0
+            for n in {1..12}; do
+              if ! cargo test --offline --locked --quiet --test test_grep color_on_a_terminal -- --test-threads=4 >../colors.log 2>&1; then
+                grep -q 'test result: FAILED' ../colors.log || exit 1
+                failed=$((failed + 1))
+              else
+                grep -q '15 passed' ../colors.log || exit 1
+              fi
+            done
+            echo "Terminal color test failures in 12 runs: $failed"
+            test "$failed" -eq 0
+          }
+          cargo test --locked --no-run --quiet
+          echo "Before serialization"
+          if ! cargo test --offline --locked --quiet --test pty_pairs -- --nocapture >../pairs.log 2>&1; then
+            grep -q 'test result: FAILED' ../pairs.log
+          fi
+          grep -E '^Repeated terminal names|^test result:' ../pairs.log
+          check_terminals || echo "Observed an intermittent color test failure"
+
+          # Use the locked dependency already downloaded by Cargo.
+          cp -R "$CARGO_HOME"/registry/src/*/uutests-0.13.0 ../uutests
+          test "$(sha256sum ../uutests/src/lib/util.rs | cut -d' ' -f1)" = e274ee3722efa37e8557c763ec3dca70ab3be43347a88503fd4dc81874dd2283
+          tr -d '\r' < ../patches/uutests-cygwin.patch | patch --batch --fuzz=0 -p3 -d ../uutests
+          test "$(sha256sum ../uutests/src/lib/util.rs | cut -d' ' -f1)" = c479a5286edd8a50e6c8d597bbcdc43e71666ffdc7f9b94c6083ab99a1c68014
+          printf 'uutests = { path = "../uutests" }\n' >>Cargo.toml
+          sed -i '/^name = "uutests"$/{n; /^version = "0.13.0"$/{n;N;d;}}' Cargo.lock
+          echo "After serialization"
+          cargo test --offline --locked --no-run --quiet
+          cargo test --offline --locked --quiet --test pty_pairs -- --nocapture
+          check_terminals
+          for n in 1 2 3; do
+            cargo test --offline --locked --quiet -- --test-threads=4
+          done

@@ -1,0 +1,20 @@
+diff --git a/tests/uutests/src/lib/util.rs b/tests/uutests/src/lib/util.rs
+index 0326d55..f01ee71 100644
+--- a/tests/uutests/src/lib/util.rs
++++ b/tests/uutests/src/lib/util.rs
+@@ -3237,6 +3237,15 @@ fn open_pty(size: Option<&libc::winsize>) -> OpenptyResult {
+     {
+         use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+
++        // Concurrent openpty calls on Cygwin can return the same replica
++        // to two tests. Keep the terminal pairs distinct during allocation.
++        #[cfg(target_os = "cygwin")]
++        let _guard = {
++            static OPEN_PTY: std::sync::Mutex<()> = std::sync::Mutex::new(());
++            OPEN_PTY
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++        };
+         let pty = nix::pty::openpty(size, None).unwrap();
+         for fd in [&pty.master, &pty.slave] {
+             fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
