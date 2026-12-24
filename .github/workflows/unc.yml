@@ -1,0 +1,78 @@
+name: Verify Windows resolved paths
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compare drive paths and synthetic UNC formatting
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-Revision($dir, $url, $sha) {
+            git init $dir
+            git -C $dir config core.autocrlf false
+            git -C $dir remote add origin $url
+            git -C $dir fetch --depth 1 origin $sha
+            git -C $dir checkout --detach FETCH_HEAD
+            if ((git -C $dir rev-parse HEAD) -ne $sha) { throw 'Wrong revision' }
+          }
+          Get-Revision upstream https://github.com/uutils/coreutils.git 9abc6e47fadcb0db1fd69bbd598c660ca270780d
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update
+          $env:RUSTUP_TOOLCHAIN = '1.101.0'
+          rustup target add $env:TARGET
+          $patch = (Resolve-Path patches/unc.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git -C upstream apply --check $patch
+          Set-Location upstream
+          $common = @('--quiet', '--locked', '--target', $env:TARGET)
+          $utilities = @('--no-default-features', '--features', 'pwd,readlink', '--test', 'tests')
+          git apply --include=tests/by-util/test_readlink.rs $patch
+          $PSNativeCommandUseErrorActionPreference = $false
+          $baseline = cargo test @common @utilities -- test_canonicalize_verbatim_path 2>&1 | Out-String
+          $status = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($status -eq 0 -or $baseline -notmatch 'test_readlink::test_canonicalize_verbatim_path' -or $baseline -notmatch '1 failed') {
+            throw 'Expected one failing drive-path regression test'
+          }
+          Write-Output 'Confirmed the readlink drive-path regression before the patch.'
+          git apply --exclude=tests/by-util/test_readlink.rs $patch
+          git diff --check
+          cargo test @common -p uucore --features fs --lib -- windows_display_path_
+          cargo test @common @utilities -- test_pwd:: test_readlink::
+          # Compare two alternative formatters entirely in memory. Never access a share.
+          @'
+          #[cfg(windows)]
+          #[test]
+          fn unc_controls() {
+              let input = Path::new(r"\\?\UNC\server\share\folder");
+              let old = input.to_string_lossy();
+              assert_eq!(old.strip_prefix(r"\\?\"), Some(r"UNC\server\share\folder"));
+              assert_eq!(dunce::simplified(input).as_os_str(), input.as_os_str());
+              assert_eq!(windows_display_path(input).as_os_str(), OsStr::new(r"\\server\share\folder"));
+          }
+          '@ | Add-Content -Encoding utf8 src/uucore/src/lib/features/fs.rs
+          cargo test @common -p uucore --features fs --lib -- unc_controls
+          Write-Output "Checked UNC controls in memory on $env:TARGET."

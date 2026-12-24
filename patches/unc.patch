@@ -1,0 +1,169 @@
+diff --git a/src/uu/pwd/Cargo.toml b/src/uu/pwd/Cargo.toml
+index 6274e94..89e18db 100644
+--- a/src/uu/pwd/Cargo.toml
++++ b/src/uu/pwd/Cargo.toml
+@@ -23,2 +23,5 @@ uucore = { workspace = true }
+
++[target.'cfg(windows)'.dependencies]
++uucore = { workspace = true, features = ["fs"] }
++
+ [lints]
+diff --git a/src/uu/pwd/src/pwd.rs b/src/uu/pwd/src/pwd.rs
+index 9bde813..69ecf0e 100644
+--- a/src/uu/pwd/src/pwd.rs
++++ b/src/uu/pwd/src/pwd.rs
+@@ -140,14 +140,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+
+-    // \\?\ is a prefix Windows gives to paths under certain circumstances,
+-    // including when canonicalizing them.
+-    // With the right extension trait we can remove it non-lossily, but
+-    // we print it lossily anyway, so no reason to bother.
+     #[cfg(windows)]
+-    let cwd = cwd
+-        .to_string_lossy()
+-        .strip_prefix(r"\\?\")
+-        .map(Into::into)
+-        .unwrap_or(cwd);
++    let cwd = uucore::fs::windows_display_path(&cwd);
+
+-    println_verbatim(cwd)
++    println_verbatim(cwd.as_os_str())
+         .map_err_context(|| translate!("pwd-error-failed-to-print-current-directory"))?;
+diff --git a/src/uu/readlink/src/readlink.rs b/src/uu/readlink/src/readlink.rs
+index 0bb0737..9fbf6a8 100644
+--- a/src/uu/readlink/src/readlink.rs
++++ b/src/uu/readlink/src/readlink.rs
+@@ -99,2 +99,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+             Ok(path) => {
++                // Without a canonicalization option, preserve the link target verbatim.
++                #[cfg(windows)]
++                let path = if res_mode == ResolveMode::None {
++                    std::borrow::Cow::Borrowed(path.as_path())
++                } else {
++                    uucore::fs::windows_display_path(&path)
++                };
+                 show(&path, line_ending).map_err_context(String::new)?;
+diff --git a/src/uucore/src/lib/features/fs.rs b/src/uucore/src/lib/features/fs.rs
+index ca39370..b77026b 100644
+--- a/src/uucore/src/lib/features/fs.rs
++++ b/src/uucore/src/lib/features/fs.rs
+@@ -264,2 +264,55 @@ pub enum ResolveMode {
+
++/// Format a resolved Windows path for output without changing its meaning.
++/// A verbatim UNC prefix needs two leading backslashes in the DOS form.
++/// Unlike drive paths, that form cannot be borrowed from the original string.
++#[cfg(windows)]
++pub fn windows_display_path(path: &Path) -> std::borrow::Cow<'_, Path> {
++    use std::borrow::Cow;
++
++    let Some(tail) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\UNC\")) else {
++        return Cow::Borrowed(dunce::simplified(path));
++    };
++
++    // Keep the extended syntax if a normal path could be too long or
++    // Windows could interpret a component differently.
++    let parts = tail.strip_suffix('\\').unwrap_or(tail);
++    if !parts.contains('\\')
++        || tail.encode_utf16().count() + 2 >= MAX_PATH as usize
++        || parts.split('\\').any(|name| {
++            name.is_empty()
++                || name.ends_with(['.', ' '])
++                || name.contains(['/', ':', '?', '*', '"', '<', '>', '|'])
++                || name.chars().any(char::is_control)
++                || is_dos_device_name(name)
++        })
++    {
++        return Cow::Borrowed(path);
++    }
++
++    Cow::Owned(PathBuf::from(format!(r"\\{tail}")))
++}
++
++#[cfg(windows)]
++fn is_dos_device_name(name: &str) -> bool {
++    let (stem, _) = name.split_once('.').unwrap_or((name, ""));
++    let base = stem.trim_end().to_ascii_uppercase();
++    if matches!(
++        base.as_str(),
++        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
++    ) {
++        return true;
++    }
++    let Some(port) = base
++        .strip_prefix("COM")
++        .or_else(|| base.strip_prefix("LPT"))
++    else {
++        return false;
++    };
++    let mut digits = port.chars();
++    matches!(
++        (digits.next(), digits.next()),
++        (Some('0'..='9' | '¹' | '²' | '³'), None)
++    )
++}
++
+ /// Normalize a path by removing relative information
+@@ -1312,2 +1365,45 @@ mod tests {
+
++    #[cfg(windows)]
++    #[test]
++    fn windows_display_path_unc() {
++        for (from, to) in [
++            (r"\\?\UNC\server\share", r"\\server\share"),
++            (r"\\?\UNC\server\share\", r"\\server\share\"),
++            (
++                r"\\?\UNC\server@NFS@2049\data\東京\test file",
++                r"\\server@NFS@2049\data\東京\test file",
++            ),
++            (r"\\server\share\dir", r"\\server\share\dir"),
++            (r"\\?\C:\dir", r"C:\dir"),
++            (r"\\?\Volume{example}\dir", r"\\?\Volume{example}\dir"),
++        ] {
++            assert_eq!(
++                windows_display_path(Path::new(from)).as_os_str(),
++                OsStr::new(to)
++            );
++        }
++    }
++
++    #[cfg(windows)]
++    #[test]
++    fn windows_display_path_keeps_extended_names() {
++        for name in [
++            "dir.",
++            "dir ",
++            "..",
++            "a/b",
++            "NUL.txt",
++            "com1",
++            "LPT².dat",
++            &"字".repeat(250),
++        ] {
++            let path = PathBuf::from(format!(r"\\?\UNC\server\share\{name}"));
++            assert_eq!(windows_display_path(&path).as_os_str(), path.as_os_str());
++        }
++        let mut wide: Vec<_> = r"\\?\UNC\server\share\".encode_utf16().collect();
++        wide.push(0xd800);
++        let path = PathBuf::from(OsString::from_wide(&wide));
++        assert_eq!(windows_display_path(&path).as_os_str(), path.as_os_str());
++    }
++
+     #[test]
+diff --git a/tests/by-util/test_readlink.rs b/tests/by-util/test_readlink.rs
+index 86d66ec..dd0ba02 100644
+--- a/tests/by-util/test_readlink.rs
++++ b/tests/by-util/test_readlink.rs
+@@ -645 +645,13 @@ fn test_verbose_or_silent() {
+ }
++
++#[cfg(windows)]
++#[test]
++fn test_canonicalize_verbatim_path() {
++    let (at, mut ucmd) = at_and_ucmd!();
++    at.touch("file");
++    let path = at.plus("file").canonicalize().unwrap();
++    ucmd.arg("-f")
++        .arg(&path)
++        .succeeds()
++        .stdout_is(format!("{}\\file\n", at.root_dir_resolved()));
++}
