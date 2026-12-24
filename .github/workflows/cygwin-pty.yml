@@ -81,7 +81,7 @@ jobs:
           done
           suite patched
           test "$patched_count" -eq "$((baseline_count + 1))"
-          if ! cmp -s ../baseline.txt ../patched.txt; then
+          if [[ "$(<../baseline.txt)" != "$(<../patched.txt)" ]]; then
             echo 'Failure list changed'
             exit 1
           fi
