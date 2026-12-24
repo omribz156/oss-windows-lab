@@ -98,4 +98,8 @@ async function main() {
 }
 
 // Keep all terminal output and machine-specific diagnostics private.
-main().catch(() => { console.error('Terminal verification failed'); process.exitCode = 1; });
+// ConPTY workers can keep the event loop alive after every child has exited.
+main().then(
+  () => process.exit(0),
+  () => { console.error('Terminal verification failed'); process.exit(1); },
+);
