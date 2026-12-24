@@ -1,0 +1,55 @@
+name: Verify Windows hexdump stdin
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compare pipes and redirected files before and after
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-Revision($dir, $url, $sha) {
+            git init $dir
+            git -C $dir config core.autocrlf false
+            git -C $dir remote add origin $url
+            git -C $dir fetch --depth 1 origin $sha
+            git -C $dir checkout --detach FETCH_HEAD
+            if ((git -C $dir rev-parse HEAD) -ne $sha) { throw 'Wrong revision' }
+          }
+          Get-Revision upstream https://github.com/uutils/util-linux.git 8a3cad73f76c5dd7b2c73c930458500ec28c6f54
+          rustup target add $env:TARGET
+          $manifest = "upstream/Cargo.toml"
+          $bin = "upstream/target/$env:TARGET/debug/hexdump.exe"
+          cargo build --quiet --locked --manifest-path $manifest --target $env:TARGET -p uu_hexdump --bin hexdump
+          Copy-Item $bin before.exe
+          $patch = (Resolve-Path patches/hexdump.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git -C upstream apply --check $patch
+          git -C upstream apply $patch
+          git -C upstream diff --check
+          cargo build --quiet --locked --manifest-path $manifest --target $env:TARGET -p uu_hexdump --bin hexdump
+          python tests/test_hexdump_stdin.py before.exe $bin $env:TARGET
+          cargo test --quiet --locked --manifest-path $manifest --target $env:TARGET --no-default-features --features hexdump --test tests -- test_hexdump::
