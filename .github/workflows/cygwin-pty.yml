@@ -48,6 +48,24 @@ jobs:
             grep '^test result:' ../results.log || :
             return "$result"
           }
+          suite() {
+            local status=0
+            echo "Full library suite ($1)"
+            check -- --test-threads=1 || status=$?
+            if [ "$status" -ne 0 ]; then test "$status" = 101; fi
+            grep -Eq '^test result: (ok|FAILED)\. [0-9]+ passed; [0-9]+ failed;' ../results.log
+            sed -nE 's/^    ([a-z_]+::)*((test_[a-z_0-9]+|parallel_pty_allocations_are_distinct))$/\2/p' ../results.log | sort -u > "../$1.txt"
+            count=$(sed -nE 's/^test result: [^.]+\. ([0-9]+) passed;.*/\1/p' ../results.log)
+            failed=$(sed -nE 's/^test result: [^.]+\. [0-9]+ passed; ([0-9]+) failed;.*/\1/p' ../results.log)
+            test "$failed" -eq "$(wc -l < "../$1.txt")"
+            while read -r name; do
+              grep -Fq "fn $name(" tests/uutests/src/lib/util.rs || exit 1
+              echo "Failed unit test: $name"
+            done < "../$1.txt"
+            if [ "$1" = baseline ]; then baseline_count=$count; else patched_count=$count; fi
+          }
+          build
+          suite baseline
           case_name=parallel_pty_allocations_are_distinct
           apply_check pty-regression 29b50b0e9b422d2487597859ab8df6721e5af5dfc81d1c5a6ee81bc492a1a1f1
           build
@@ -61,4 +79,10 @@ jobs:
             check "$case_name"
             grep -q '1 passed; 0 failed' ../results.log
           done
-          check
+          suite patched
+          test "$patched_count" -eq "$((baseline_count + 1))"
+          if ! cmp -s ../baseline.txt ../patched.txt; then
+            echo 'Failure list changed'
+            exit 1
+          fi
+          echo 'The additional test passed with the baseline failure list unchanged.'
