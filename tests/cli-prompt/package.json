@@ -1,0 +1,12 @@
+{
+    "name": "prompt-check",
+    "private": true,
+    "version": "1.0.0",
+    "dependencies": {
+        "@types/node": "18.19.130",
+        "@xterm/headless": "6.0.0",
+        "create-astro": "5.3.3",
+        "node-pty": "1.1.0",
+        "typescript": "5.9.3"
+    }
+}

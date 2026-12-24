@@ -1,0 +1,66 @@
+diff --git a/src/prompt/elements/text.js b/src/prompt/elements/text.js
+index a83278d..90dd8ad 100644
+--- a/src/prompt/elements/text.js
++++ b/src/prompt/elements/text.js
+@@ -42,2 +42,3 @@ export default class TextPrompt extends Prompt {
+     }
++    this.error = false;
+     this._value = v;
+@@ -130,4 +131,2 @@ export default class TextPrompt extends Prompt {
+     this.red = false;
+-    this.outputError = '';
+-    this.error = false;
+     if (this.isCursorAtStart()) {
+@@ -147,4 +146,2 @@ export default class TextPrompt extends Prompt {
+     this.red = false;
+-    this.outputError = '';
+-    this.error = false;
+     if (this.isCursorAtEnd()) {
+@@ -190,5 +187,9 @@ export default class TextPrompt extends Prompt {
+     if (!this.firstRender) {
+-      if (this.outputError)
+-        this.out.write(cursor.down(lines(this.outputError, this.out.columns) - 1) + clear(this.outputError, this.out.columns));
+-      this.out.write(clear(this.outputText, this.out.columns));
++      const previous = this.outputText + this.outputError;
++      if (this.outputError) {
++        // The error starts on the input line, and the cursor was restored before it.
++        const rows = lines(previous, this.out.columns) - lines(this.outputText, this.out.columns);
++        this.out.write(cursor.move(0, rows));
++      }
++      this.out.write(clear(previous, this.out.columns));
+     }
+diff --git a/test/text.test.js b/test/text.test.js
+new file mode 100644
+index 0000000..9676208
+--- /dev/null
++++ b/test/text.test.js
+@@ -0,0 +1,29 @@
++import assert from 'node:assert/strict';
++import { PassThrough } from 'node:stream';
++import test from 'node:test';
++import TextPrompt from '../dist/prompt/elements/text.js';
++
++for (const [columns, rows] of [[80, 0], [30, 1], [14, 2]]) {
++  test(`edit after a validation error in ${columns} columns`, async () => {
++    const stdin = new PassThrough();
++    const stdout = new PassThrough();
++    stdout.columns = columns;
++    const prompt = new TextPrompt({
++      stdin, stdout, label: 'dir', message: 'Project?',
++      validate: value => value === './' ? 'Directory is not empty!' : true,
++    });
++    try {
++      stdin.write('./');
++      await prompt.submit();
++      assert.match(stdout.read().toString(), /Directory is not empty!/);
++
++      stdin.write('a');
++      const redraw = stdout.read().toString();
++      assert.deepEqual(redraw.match(/\x1b\[\d+B/g) || [], rows ? [`\x1b[${rows}B`] : []);
++      assert.doesNotMatch(redraw, /Directory is not empty!/);
++      assert.equal(prompt.value, './a');
++    } finally {
++      prompt.close();
++    }
++  });
++}

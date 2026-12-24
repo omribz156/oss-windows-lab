@@ -1,0 +1,49 @@
+name: Astro directory prompt on Windows
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.14.1'
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+      - name: Prepare pinned CLI kit and verify native architecture
+        working-directory: tests/cli-prompt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((node -p process.arch) -ne '${{ matrix.arch }}') { throw 'Unexpected Node architecture' }
+          $sha = '277224ffeccbf022a9b315716504ffdd51d2fc08'
+          git init source
+          git -C source config core.autocrlf false
+          git -C source fetch --no-tags --depth=1 https://github.com/withastro/cli-kit.git $sha
+          git -C source checkout --detach FETCH_HEAD
+          if ((git -C source rev-parse HEAD) -ne $sha) { throw 'Unexpected revision' }
+          $patch = (Resolve-Path ../../patches/cli-prompt.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace([Environment]::NewLine, [string][char]10))
+          git -C source apply --check $patch
+          git -C source apply --index $patch
+          git -C source diff --cached --check
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/typescript/bin/tsc -p source
+          node --test source/test/text.test.js
+      - name: Run synthetic create-astro directory prompts in ConPTY
+        working-directory: tests/cli-prompt
+        run: node terminal.cjs
