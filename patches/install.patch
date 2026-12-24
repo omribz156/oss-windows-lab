@@ -1,0 +1,1148 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 0078f6e..bdf7415 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -642,7 +642,7 @@ feat_os_unix_musl = [
+   "feat_require_unix_utmpx",
+ ]
+ # "feat_os_windows" == set of utilities which can be built/run on modern windows platforms
+-feat_os_windows = ["feat_Tier1", "stdbuf"]
++feat_os_windows = ["feat_Tier1", "install", "stdbuf"]
+ ## (secondary platforms) feature sets
+ # "feat_os_unix_gnueabihf" == set of utilities which can be built/run on the "arm-unknown-linux-gnueabihf" target (ARMv6 Linux [hardfloat])
+ feat_os_unix_gnueabihf = [
+diff --git a/src/uu/install/Cargo.toml b/src/uu/install/Cargo.toml
+index 9336a6a..64ebd8a 100644
+--- a/src/uu/install/Cargo.toml
++++ b/src/uu/install/Cargo.toml
+@@ -14,16 +14,20 @@ readme.workspace = true
+ [lib]
+ path = "src/install.rs"
+
+-[target.'cfg(unix)'.dependencies]
++[target.'cfg(any(unix, windows))'.dependencies]
+ clap = { workspace = true }
+ fluent = { workspace = true }
+-rustix = { workspace = true, features = ["process"] }
+ thiserror = { workspace = true }
+ uucore = { workspace = true, default-features = true, features = [
+   "backup-control",
+   "buf-copy",
+-  "entries",
+   "fs",
++] }
++
++[target.'cfg(unix)'.dependencies]
++rustix = { workspace = true, features = ["process"] }
++uucore = { workspace = true, features = [
++  "entries",
+   "mode",
+   "perms",
+   "process",
+diff --git a/src/uu/install/locales/en-US.ftl b/src/uu/install/locales/en-US.ftl
+index c57d4db..6f7047f 100644
+--- a/src/uu/install/locales/en-US.ftl
++++ b/src/uu/install/locales/en-US.ftl
+@@ -1,5 +1,7 @@
+ install-about = Copy SOURCE to DEST or multiple SOURCE(s) to the existing
+   DIRECTORY, while setting permission modes and owner/group
++install-about-windows = Copy SOURCE to DEST or multiple SOURCE(s) to an existing
++  DIRECTORY. Windows does not support setting Unix permissions or ownership.
+ install-usage = install [OPTION]... [FILE]...
+
+ # Help messages
+diff --git a/src/uu/install/src/install.rs b/src/uu/install/src/install.rs
+index 00af6e3..ffd0fae 100644
+--- a/src/uu/install/src/install.rs
++++ b/src/uu/install/src/install.rs
+@@ -5,11 +5,15 @@
+
+ // spell-checker:ignore (ToDO) rwxr sourcepath targetpath Isnt uioerror matchpathcon
+
+-#![cfg(unix)]
++#![cfg(any(unix, windows))]
+
++#[cfg(unix)]
+ mod mode;
++#[cfg(unix)]
++mod unix;
+
+ use clap::{Arg, ArgAction, ArgMatches, Command};
++#[cfg(unix)]
+ use rustix::process::{getegid, geteuid};
+ #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+ use selinux::SecurityContext;
+@@ -19,17 +23,24 @@ use std::fmt::Debug;
+ use std::fs::{self, metadata};
+ use std::fs::{File, OpenOptions};
+ use std::io::{Write, stdout};
++#[cfg(unix)]
+ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
++use std::path::{Path, PathBuf};
++#[cfg(unix)]
+ use std::process;
++#[cfg(unix)]
++use unix::{
++    OPT_CONTEXT, OPT_DEFAULT_CONTEXT, OPT_GROUP, OPT_MODE, OPT_OWNER, OPT_PRESERVE_CONTEXT,
++    OPT_STRIP, OPT_STRIP_PROGRAM, OPT_UNPRIVILEGED,
++};
+ use uucore::backup_control::{self, BackupMode, backup_would_destroy_source};
+ use uucore::buf_copy::copy_fast;
+ use uucore::display::Quotable;
+-use uucore::entries::{grp2gid, usr2uid};
+ use uucore::error::{FromIo, UError, UResult, UUsageError, strip_errno};
+ use uucore::fs::{are_files_identical, dir_strip_dot_for_creation};
++#[cfg(unix)]
+ use uucore::perms::{Verbosity, VerbosityLevel, wrap_chown};
+-#[cfg(not(target_os = "redox"))]
++#[cfg(all(unix, not(target_os = "redox")))]
+ use uucore::safe_traversal::{DirFd, FileInfo, SymlinkBehavior, create_dir_all_safe};
+ #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+ use uucore::selinux::{
+@@ -37,32 +48,23 @@ use uucore::selinux::{
+     selinux_error_description, set_selinux_security_context,
+ };
+ use uucore::translate;
+-use uucore::{format_usage, show, show_error, show_if_err, show_warning};
++use uucore::{format_usage, show, show_error, show_if_err};
+
++#[cfg(unix)]
+ const DEFAULT_MODE: u32 = 0o755;
+-const DEFAULT_STRIP_PROGRAM: &str = "strip";
+
+-#[allow(dead_code)]
+ pub struct Behavior {
+     main_function: MainFunction,
+-    specified_mode: Option<u32>,
+     backup_mode: BackupMode,
+     suffix: String,
+-    owner_id: Option<u32>,
+-    group_id: Option<u32>,
+     verbose: bool,
+     preserve_timestamps: bool,
+     compare: bool,
+-    strip: bool,
+-    strip_program: String,
+-    caller_umask: u32,
+     create_leading: bool,
+     target_dir: Option<OsString>,
+     no_target_dir: bool,
+-    preserve_context: bool,
+-    context: Option<String>,
+-    default_context: bool,
+-    privileged: bool,
++    #[cfg(unix)]
++    unix: unix::Options,
+ }
+
+ #[derive(Debug, thiserror::Error)]
+@@ -73,9 +75,11 @@ enum InstallError {
+     #[error("{}", translate!("install-error-create-dir-failed", "path" => .0.quote()))]
+     CreateDirFailed(PathBuf, #[source] std::io::Error),
+
++    #[cfg(unix)]
+     #[error("{}", translate!("install-error-chmod-failed", "path" => .0.quote()))]
+     ChmodFailed(PathBuf),
+
++    #[cfg(unix)]
+     #[error("{}", translate!("install-error-chown-failed", "path" => .0.quote(), "error" => .1))]
+     ChownFailed(PathBuf, String),
+
+@@ -100,18 +104,22 @@ enum InstallError {
+     #[error("{}", translate!("install-error-install-failed", "from" => .0.quote(), "to" => .1.quote(), "error" => .2))]
+     InstallFailed(PathBuf, PathBuf, String),
+
++    #[cfg(unix)]
+     #[error("{}", translate!("install-error-strip-failed", "error" => .0))]
+     StripProgramFailed(String),
+
++    #[cfg(unix)]
+     #[error("{}", translate!("install-error-strip-terminated"))]
+     StripTerminated,
+
+     #[error("{}", translate!("install-error-metadata-failed"))]
+     MetadataFailed(#[source] std::io::Error),
+
++    #[cfg(unix)]
+     #[error("{}", translate!("install-error-invalid-user", "user" => .0.quote()))]
+     InvalidUser(String),
+
++    #[cfg(unix)]
+     #[error("{}", translate!("install-error-invalid-group", "group" => .0.quote()))]
+     InvalidGroup(String),
+
+@@ -168,10 +176,11 @@ pub enum MainFunction {
+     Standard,
+ }
+
++#[cfg(unix)]
+ impl Behavior {
+     /// Determine the mode for chmod after copy.
+     pub fn mode(&self) -> u32 {
+-        self.specified_mode.unwrap_or(DEFAULT_MODE)
++        self.unix.specified_mode.unwrap_or(DEFAULT_MODE)
+     }
+ }
+
+@@ -179,19 +188,10 @@ static OPT_COMPARE: &str = "compare";
+ static OPT_DIRECTORY: &str = "directory";
+ static OPT_IGNORED: &str = "ignored";
+ static OPT_CREATE_LEADING: &str = "create-leading";
+-static OPT_GROUP: &str = "group";
+-static OPT_MODE: &str = "mode";
+-static OPT_OWNER: &str = "owner";
+ static OPT_PRESERVE_TIMESTAMPS: &str = "preserve-timestamps";
+-static OPT_STRIP: &str = "strip";
+-static OPT_STRIP_PROGRAM: &str = "strip-program";
+ static OPT_TARGET_DIRECTORY: &str = "target-directory";
+ static OPT_NO_TARGET_DIRECTORY: &str = "no-target-directory";
+ static OPT_VERBOSE: &str = "verbose";
+-static OPT_PRESERVE_CONTEXT: &str = "preserve-context";
+-static OPT_CONTEXT: &str = "context";
+-static OPT_DEFAULT_CONTEXT: &str = "default-context";
+-static OPT_UNPRIVILEGED: &str = "unprivileged";
+
+ static ARG_FILES: &str = "files";
+
+@@ -203,6 +203,7 @@ static ARG_FILES: &str = "files";
+ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+     let args: Vec<OsString> = args.collect();
+     // Kept for the caret in mode diagnostics, which needs the mode as typed.
++    #[cfg(unix)]
+     let diag_args = uucore::diagnostics::operands(&args);
+     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
+
+@@ -211,21 +212,34 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+         .map(|v| v.cloned().collect())
+         .unwrap_or_default();
+
+-    let behavior = behavior(&matches, diag_args.as_deref())?;
++    let behavior = behavior(
++        &matches,
++        #[cfg(unix)]
++        diag_args.as_deref(),
++    )?;
+
+-    // Like GNU, work with the umask cleared for new ancestor directories and
+-    // file creation. The strip program keeps the caller's umask.
+-    uucore::mode::with_umask(0, || match behavior.main_function {
++    let run = || match behavior.main_function {
+         MainFunction::Directory => directory(&paths, &behavior),
+         MainFunction::Standard => standard(paths, &behavior),
+-    })
++    };
++
++    // Like GNU, work with the umask cleared for new ancestor directories and
++    // file creation. The strip program keeps the caller's umask.
++    #[cfg(unix)]
++    return uucore::mode::with_umask(0, run);
++    #[cfg(windows)]
++    run()
+ }
+
+ pub fn uu_app() -> Command {
+-    Command::new("install")
++    #[cfg(unix)]
++    let about = translate!("install-about");
++    #[cfg(windows)]
++    let about = translate!("install-about-windows");
++    let cmd = Command::new("install")
+         .version(uucore::crate_version!())
+         .help_template(uucore::localized_help_template("install"))
+-        .about(translate!("install-about"))
++        .about(about)
+         .override_usage(format_usage(&translate!("install-usage")))
+         .infer_long_args(true)
+         .args_override_self(true)
+@@ -256,7 +270,9 @@ pub fn uu_app() -> Command {
+                 .short('D')
+                 .help(translate!("install-help-create-leading"))
+                 .action(ArgAction::SetTrue),
+-        )
++        );
++    #[cfg(unix)]
++    let cmd = cmd
+         .arg(
+             Arg::new(OPT_GROUP)
+                 .short('g')
+@@ -278,14 +294,16 @@ pub fn uu_app() -> Command {
+                 .help(translate!("install-help-owner"))
+                 .value_name("OWNER")
+                 .value_hint(clap::ValueHint::Username),
+-        )
+-        .arg(
+-            Arg::new(OPT_PRESERVE_TIMESTAMPS)
+-                .short('p')
+-                .long(OPT_PRESERVE_TIMESTAMPS)
+-                .help(translate!("install-help-preserve-timestamps"))
+-                .action(ArgAction::SetTrue),
+-        )
++        );
++    let cmd = cmd.arg(
++        Arg::new(OPT_PRESERVE_TIMESTAMPS)
++            .short('p')
++            .long(OPT_PRESERVE_TIMESTAMPS)
++            .help(translate!("install-help-preserve-timestamps"))
++            .action(ArgAction::SetTrue),
++    );
++    #[cfg(unix)]
++    let cmd = cmd
+         .arg(
+             Arg::new(OPT_STRIP)
+                 .short('s')
+@@ -300,7 +318,8 @@ pub fn uu_app() -> Command {
+                 .help(translate!("install-help-strip-program"))
+                 .value_name("PROGRAM")
+                 .value_hint(clap::ValueHint::CommandName),
+-        )
++        );
++    let cmd = cmd
+         .arg(backup_control::arguments::suffix())
+         .arg(
+             Arg::new(OPT_TARGET_DIRECTORY)
+@@ -326,7 +345,9 @@ pub fn uu_app() -> Command {
+                 .long(OPT_VERBOSE)
+                 .help(translate!("install-help-verbose"))
+                 .action(ArgAction::SetTrue),
+-        )
++        );
++    #[cfg(unix)]
++    let cmd = cmd
+         .arg(
+             Arg::new(OPT_PRESERVE_CONTEXT)
+                 .short('P')
+@@ -347,31 +368,23 @@ pub fn uu_app() -> Command {
+                 .value_name("CONTEXT")
+                 .value_parser(clap::value_parser!(String))
+                 .num_args(0..=1),
+-        )
+-        .arg(
+-            Arg::new(ARG_FILES)
+-                .action(ArgAction::Append)
+-                .num_args(1..)
+-                .value_hint(clap::ValueHint::AnyPath)
+-                .value_parser(clap::value_parser!(OsString)),
+-        )
+-        .arg(
+-            Arg::new(OPT_UNPRIVILEGED)
+-                .short('U')
+-                .long(OPT_UNPRIVILEGED)
+-                .help(translate!("install-help-unprivileged"))
+-                .action(ArgAction::SetTrue),
+-        )
+-}
+-
+-/// Resolve an owner/group argument to a numeric id.
+-///
+-/// First looks the value up by name (or by id) via `lookup`. When no matching
+-/// entry exists but the value is a plain integer, that integer is used as the
+-/// id directly. This matches GNU, which accepts unused numeric ids such as
+-/// `install -o 1100`. Returns `None` when the value is neither known nor numeric.
+-fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Option<u32> {
+-    lookup(value).ok().or_else(|| value.parse::<u32>().ok())
++        );
++    let cmd = cmd.arg(
++        Arg::new(ARG_FILES)
++            .action(ArgAction::Append)
++            .num_args(1..)
++            .value_hint(clap::ValueHint::AnyPath)
++            .value_parser(clap::value_parser!(OsString)),
++    );
++    #[cfg(unix)]
++    let cmd = cmd.arg(
++        Arg::new(OPT_UNPRIVILEGED)
++            .short('U')
++            .long(OPT_UNPRIVILEGED)
++            .help(translate!("install-help-unprivileged"))
++            .action(ArgAction::SetTrue),
++    );
++    cmd
+ }
+
+ /// Determine behavior, given command line arguments.
+@@ -382,7 +395,10 @@ fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Opt
+ ///
+ /// In event of failure, returns an integer intended as a program return code.
+ ///
+-fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Behavior> {
++fn behavior(
++    matches: &ArgMatches,
++    #[cfg(unix)] diag_args: Option<&[OsString]>,
++) -> UResult<Behavior> {
+     if matches
+         .get_many::<OsString>(OPT_TARGET_DIRECTORY)
+         .is_some_and(|dirs| dirs.len() > 1)
+@@ -396,21 +412,9 @@ fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Beh
+         MainFunction::Standard
+     };
+
+-    let considering_dir: bool = MainFunction::Directory == main_function;
+-
+-    let specified_mode: Option<u32> = if matches.contains_id(OPT_MODE) {
+-        let x = matches.get_one::<String>(OPT_MODE).ok_or(1)?;
+-        Some(uucore::mode::parse(x, considering_dir, 0).map_err(|err| {
+-            let message = translate!("install-error-invalid-mode", "error" => err.to_string());
+-            // When the diagnostic is rendered it is already on stderr; exit quietly.
+-            if !diag_args.is_some_and(|args| err.render_mode_value(args, x, 0, &message)) {
+-                show_error!("{message}");
+-            }
+-            1
+-        })?)
+-    } else {
+-        None
+-    };
++    #[cfg(unix)]
++    let specified_mode =
++        unix::parse_mode(matches, main_function == MainFunction::Directory, diag_args)?;
+
+     let backup_mode =
+         backup_control::determine_backup_mode(std::env::var("VERSION_CONTROL").ok(), matches)?;
+@@ -423,86 +427,19 @@ fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Beh
+
+     let preserve_timestamps = matches.get_flag(OPT_PRESERVE_TIMESTAMPS);
+     let compare = matches.get_flag(OPT_COMPARE);
+-    let strip = matches.get_flag(OPT_STRIP);
+-    let strip_program = match matches.get_one::<String>(OPT_STRIP_PROGRAM) {
+-        Some(p) => {
+-            if !strip
+-                && writeln!(
+-                    std::io::stderr(),
+-                    "install: {}",
+-                    translate!("install-warning-no-strip-with-program")
+-                )
+-                .is_err()
+-            {
+-                uucore::error::set_exit_code(1);
+-            }
+-            p
+-        }
+-        None => DEFAULT_STRIP_PROGRAM,
+-    }
+-    .to_string();
+-
+-    if compare && strip {
+-        show_error!(
+-            "{}",
+-            translate!("install-error-mutually-exclusive-compare-strip")
+-        );
+-        return Err(1.into());
+-    }
+-
+-    // Check if compare is used with non-permission mode bits
+-    if compare && let Some(mode) = specified_mode {
+-        let non_permission_bits = 0o7000; // setuid, setgid, sticky bits
+-        if mode & non_permission_bits != 0 {
+-            show_error!("{}", translate!("install-warning-compare-ignored"));
+-        }
+-    }
+-
+-    let owner_id = if let Some(owner) = matches.get_one::<String>(OPT_OWNER) {
+-        Some(resolve_id(owner, usr2uid).ok_or_else(|| InstallError::InvalidUser(owner.clone()))?)
+-    } else {
+-        None
+-    };
+-
+-    let group_id = if let Some(group) = matches.get_one::<String>(OPT_GROUP) {
+-        Some(resolve_id(group, grp2gid).ok_or_else(|| InstallError::InvalidGroup(group.clone()))?)
+-    } else {
+-        None
+-    };
+-
+-    #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+-    let selinux_enabled = is_selinux_enabled();
+-    #[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
+-    let selinux_enabled = false;
+-
+-    let mut context = matches.get_one::<String>(OPT_CONTEXT).cloned();
+-    if context.is_some() && !selinux_enabled {
+-        show_warning!("{}", translate!("install-warning-context-ignored"));
+-        context = None;
+-    }
+-    let default_context = matches.get_flag(OPT_DEFAULT_CONTEXT) && selinux_enabled;
+-    let privileged = !matches.get_flag(OPT_UNPRIVILEGED);
+
+     Ok(Behavior {
+         main_function,
+-        specified_mode,
+         backup_mode,
+         suffix: backup_control::determine_backup_suffix(matches),
+-        owner_id,
+-        group_id,
+         verbose: matches.get_flag(OPT_VERBOSE),
+         preserve_timestamps,
+         compare,
+-        strip,
+-        strip_program,
+-        caller_umask: uucore::mode::get_umask(),
+         create_leading: matches.get_flag(OPT_CREATE_LEADING),
+         target_dir,
+         no_target_dir,
+-        preserve_context: matches.get_flag(OPT_PRESERVE_CONTEXT),
+-        context,
+-        default_context,
+-        privileged,
++        #[cfg(unix)]
++        unix: unix::options(matches, specified_mode, compare)?,
+     })
+ }
+
+@@ -535,6 +472,7 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
+         if path.exists() {
+             if !path.is_dir() {
+                 show!(InstallError::ExistingFileNotADirectory(path.to_path_buf()));
++                #[cfg(unix)]
+                 continue;
+             }
+             // Like GNU, -Z resets an existing target to its default context; --context doesn't.
+@@ -572,13 +510,15 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
+                 || translate!("install-error-create-dir-failed", "path" => path_to_create.quote()),
+             ) {
+                 show!(e);
++                #[cfg(unix)]
+                 continue;
+             }
+         }
+
+         // Ownership before mode; on failure skip the chmod.
+         // See set_ownership_and_permissions for why.
+-        if b.privileged
++        #[cfg(unix)]
++        if b.unix.privileged
+             && let Err(e) = chown_optional_user_group(path, b)
+         {
+             show!(e);
+@@ -586,6 +526,7 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
+             continue;
+         }
+
++        #[cfg(unix)]
+         if mode::chmod(path, b.mode()).is_err() {
+             // Error messages are printed by the mode::chmod function!
+             uucore::error::set_exit_code(1);
+@@ -621,10 +562,11 @@ fn is_valid_target(path: &Path) -> bool {
+ /// Returns true, if one of the conditions above is met; else false.
+ ///
+ fn is_potential_directory_path(path: &Path) -> bool {
+-    use std::os::unix::ffi::OsStrExt;
+-
+-    let separator = MAIN_SEPARATOR as u8;
+-    path.as_os_str().as_bytes().last() == Some(&separator) || path.is_dir()
++    path.as_os_str()
++        .as_encoded_bytes()
++        .last()
++        .is_some_and(|&c| std::path::is_separator(char::from(c)))
++        || path.is_dir()
+ }
+
+ /// Perform an install, given a list of paths and behavior.
+@@ -633,6 +575,7 @@ fn is_potential_directory_path(path: &Path) -> bool {
+ ///
+ #[allow(clippy::cognitive_complexity)]
+ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
++    #[cfg(unix)]
+     use std::os::unix::ffi::OsStrExt;
+
+     // first check that paths contains at least one element
+@@ -671,9 +614,9 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+
+     let sources = &paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+
+-    #[cfg(not(target_os = "redox"))]
++    #[cfg(all(unix, not(target_os = "redox")))]
+     let mut target_parent_fd: Option<DirFd> = None;
+-    #[cfg(not(target_os = "redox"))]
++    #[cfg(all(unix, not(target_os = "redox")))]
+     let mut target_filename: Option<OsString> = None;
+
+     if b.create_leading {
+@@ -701,9 +644,11 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+         }
+
+         if let Some(to_create) = to_create {
+-            #[cfg(not(target_os = "redox"))]
++            #[cfg(all(unix, not(target_os = "redox")))]
+             let to_create_original = to_create;
++            #[cfg(unix)]
+             let to_create_owned;
++            #[cfg(unix)]
+             let to_create = match uucore::os_str_as_bytes(to_create.as_os_str()) {
+                 Ok(path_bytes) if path_bytes.ends_with(b"/") => {
+                     let mut trimmed_bytes = path_bytes;
+@@ -720,7 +665,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+             let dir_exists = to_create.exists() && metadata(to_create).is_ok_and(|m| m.is_dir());
+
+             if dir_exists {
+-                #[cfg(not(target_os = "redox"))]
++                #[cfg(all(unix, not(target_os = "redox")))]
+                 if b.target_dir.is_none()
+                     && sources.len() == 1
+                     && !is_potential_directory_path(&target)
+@@ -750,7 +695,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+                     }
+                 }
+
+-                #[cfg(not(target_os = "redox"))]
++                #[cfg(all(unix, not(target_os = "redox")))]
+                 {
+                     let created =
+                         create_dir_all_safe(to_create, DEFAULT_MODE, label_new_directories(b));
+@@ -789,6 +734,9 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+                         }
+                     }
+                 }
++                #[cfg(windows)]
++                fs::create_dir_all(to_create)
++                    .map_err(|e| InstallError::CreateDirFailed(to_create.to_path_buf(), e))?;
+                 #[cfg(target_os = "redox")]
+                 fs::DirBuilder::new()
+                     .recursive(true)
+@@ -830,7 +778,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+         }
+
+         if is_valid_target(&target) {
+-            #[cfg(not(target_os = "redox"))]
++            #[cfg(all(unix, not(target_os = "redox")))]
+             if let (Some(ref parent_fd), Some(ref filename)) = (target_parent_fd, target_filename) {
+                 if b.compare && !need_copy(source, &target, b) {
+                     return Ok(());
+@@ -864,7 +812,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+             } else {
+                 copy(source, &target, b)
+             }
+-            #[cfg(target_os = "redox")]
++            #[cfg(any(windows, target_os = "redox"))]
+             {
+                 copy(source, &target, b)
+             }
+@@ -879,6 +827,13 @@ fn metadata_for_source(path: &Path) -> UResult<fs::Metadata> {
+         .map_err_context(|| format!("cannot stat {}", path.quote()))
+ }
+
++fn not_a_directory() -> std::io::Error {
++    #[cfg(unix)]
++    return rustix::io::Errno::NOTDIR.into();
++    #[cfg(windows)]
++    std::io::ErrorKind::NotADirectory.into()
++}
++
+ /// Copy some files into a directory.
+ ///
+ /// Prints verbose information and error messages.
+@@ -891,9 +846,7 @@ fn metadata_for_source(path: &Path) -> UResult<fs::Metadata> {
+ ///
+ fn copy_files_into_dir(files: &[PathBuf], target_dir: &Path, b: &Behavior) -> UResult<()> {
+     if !target_dir.is_dir() {
+-        let reason = metadata(target_dir)
+-            .err()
+-            .unwrap_or_else(|| rustix::io::Errno::NOTDIR.into());
++        let reason = metadata(target_dir).err().unwrap_or_else(not_a_directory);
+         if b.target_dir.is_some() {
+             return Err(InstallError::TargetDirAccess(target_dir.to_path_buf(), reason).into());
+         }
+@@ -905,7 +858,7 @@ fn copy_files_into_dir(files: &[PathBuf], target_dir: &Path, b: &Behavior) -> UR
+         }
+         // A trailing slash requires a directory even when its parent exists.
+         let create_error = if is_new_file_path(target_dir) {
+-            rustix::io::Errno::NOTDIR.into()
++            not_a_directory()
+         } else {
+             reason
+         };
+@@ -964,16 +917,17 @@ fn copy_files_into_dir(files: &[PathBuf], target_dir: &Path, b: &Behavior) -> UR
+ /// If the owner or group are invalid or copy system call fails, we print a verbose error and
+ /// return an empty error value.
+ ///
++#[cfg(unix)]
+ fn chown_optional_user_group(path: &Path, b: &Behavior) -> UResult<()> {
+     // GNU coreutils doesn't print chown operations during install with verbose flag.
+     let verbosity = Verbosity {
+-        groups_only: b.owner_id.is_none(),
++        groups_only: b.unix.owner_id.is_none(),
+         level: VerbosityLevel::Normal,
+     };
+
+     // Determine the owner and group IDs to be used for chown.
+-    let (owner_id, group_id) = if b.owner_id.is_some() || b.group_id.is_some() {
+-        (b.owner_id, b.group_id)
++    let (owner_id, group_id) = if b.unix.owner_id.is_some() || b.unix.group_id.is_some() {
++        (b.unix.owner_id, b.unix.group_id)
+     } else {
+         // No chown operation needed - file ownership comes from process naturally.
+         return Ok(());
+@@ -1016,7 +970,10 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
+     if b.backup_mode != BackupMode::None && fs::symlink_metadata(to).is_ok_and(|m| m.is_dir()) {
+         return Err(InstallError::CreateRegularFileFailed(
+             to.to_path_buf(),
++            #[cfg(unix)]
+             rustix::io::Errno::ISDIR.into(),
++            #[cfg(windows)]
++            std::io::ErrorKind::IsADirectory.into(),
+         )
+         .into());
+     }
+@@ -1052,7 +1009,7 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
+ /// be consolidated because they use fundamentally different APIs:
+ /// - `copy_file_safe` uses fd-based `DirFd::open_file_at()` (openat syscall)
+ /// - `copy_file` uses path-based `OpenOptions::new().create_new().open()`
+-#[cfg(not(target_os = "redox"))]
++#[cfg(all(unix, not(target_os = "redox")))]
+ fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsStr) -> UResult<()> {
+     let mut src = File::open(from)?;
+     let mut dst = to_parent_fd.open_file_at(to_filename)?;
+@@ -1080,6 +1037,7 @@ fn is_replaceable_symlink(from: &Path, to: &Path) -> bool {
+ /// Returns an empty Result or an error in case of failure.
+ ///
+ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
++    #[cfg(unix)]
+     use std::os::unix::fs::OpenOptionsExt;
+     // Pipe-backed descriptors can be opened even when canonicalize fails.
+     if !is_replaceable_symlink(from, to)
+@@ -1111,11 +1069,10 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
+
+     let mut handle = File::open(from)?;
+     // create_new provides TOCTOU protection
+-    let mut dest = OpenOptions::new()
+-        .write(true)
+-        .create_new(true)
+-        .mode(0o600)
+-        .open(to)?;
++    let mut options = OpenOptions::new();
++    #[cfg(unix)]
++    options.mode(0o600);
++    let mut dest = options.write(true).create_new(true).open(to)?;
+
+     #[cfg(any(target_os = "linux", target_os = "android"))]
+     if rustix::fs::ioctl_ficlone(&dest, &handle).is_ok() {
+@@ -1140,6 +1097,7 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
+ ///
+ /// Returns an empty Result or an error in case of failure.
+ ///
++#[cfg(unix)]
+ fn strip_file(to: &Path, b: &Behavior) -> UResult<()> {
+     // Check if the filename starts with a hyphen and adjust the path
+     let to_str = to.to_string_lossy();
+@@ -1152,8 +1110,10 @@ fn strip_file(to: &Path, b: &Behavior) -> UResult<()> {
+     };
+     // GNU runs the strip program with the caller's umask rather than the
+     // zeroed umask used for the installed file.
+-    match uucore::mode::with_umask(b.caller_umask, || {
+-        process::Command::new(&b.strip_program).arg(&to).status()
++    match uucore::mode::with_umask(b.unix.caller_umask, || {
++        process::Command::new(&b.unix.strip_program)
++            .arg(&to)
++            .status()
+     }) {
+         Ok(status) => {
+             if !status.success() {
+@@ -1190,10 +1150,11 @@ fn strip_file(to: &Path, b: &Behavior) -> UResult<()> {
+ ///
+ /// Returns an empty Result or an error in case of failure.
+ ///
++#[cfg(unix)]
+ fn set_ownership_and_permissions(to: &Path, b: &Behavior) -> UResult<()> {
+     // Ownership first, then mode, as GNU does: chown(2) clears setuid/setgid, and
+     // a failed chown must not leave a mode carrying them already applied.
+-    if b.privileged {
++    if b.unix.privileged {
+         chown_optional_user_group(to, b)?;
+     }
+     // Silent the warning as we want to the error message
+@@ -1236,10 +1197,12 @@ fn finalize_installed_file(
+     b: &Behavior,
+     backup_path: Option<PathBuf>,
+ ) -> UResult<()> {
+-    if b.strip {
++    #[cfg(unix)]
++    if b.unix.strip {
+         strip_file(to, b)?;
+     }
+
++    #[cfg(unix)]
+     set_ownership_and_permissions(to, b)?;
+
+     if b.preserve_timestamps {
+@@ -1247,14 +1210,14 @@ fn finalize_installed_file(
+     }
+
+     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+-    if b.privileged {
+-        if b.preserve_context {
++    if b.unix.privileged {
++        if b.unix.preserve_context {
+             uucore::selinux::preserve_security_context(from, to)
+                 .map_err(|e| InstallError::SelinuxContextFailed(e.to_string()))?;
+-        } else if b.default_context {
++        } else if b.unix.default_context {
+             set_selinux_default_context(to)
+                 .map_err(|e| InstallError::SelinuxContextFailed(e.to_string()))?;
+-        } else if b.context.is_some() {
++        } else if b.unix.context.is_some() {
+             let context = get_context_for_selinux(b);
+             set_selinux_security_context(to, context)
+                 .map_err(|e| InstallError::SelinuxContextFailed(e.to_string()))?;
+@@ -1303,26 +1266,27 @@ fn copy(from: &Path, to: &Path, b: &Behavior) -> UResult<()> {
+
+ #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+ fn get_context_for_selinux(b: &Behavior) -> Option<&String> {
+-    if b.default_context {
++    if b.unix.default_context {
+         None
+     } else {
+-        b.context.as_ref()
++        b.unix.context.as_ref()
+     }
+ }
+
+ #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+ fn should_set_selinux_context(b: &Behavior) -> bool {
+-    b.privileged && (b.context.is_some() || b.default_context)
++    b.unix.privileged && (b.unix.context.is_some() || b.unix.default_context)
+ }
+
+ /// Whether -Z applies: `behavior` only sets `default_context` with SELinux enabled.
+ #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+ fn uses_default_context(b: &Behavior) -> bool {
+-    b.privileged && b.default_context
++    b.unix.privileged && b.unix.default_context
+ }
+
+ /// Check if a file needs to be copied due to a group difference when no explicit group is specified.
+ /// Returns true if the destination file's group would differ from what it should be after installation.
++#[cfg(unix)]
+ fn needs_copy_for_group(to: &Path, to_meta: &fs::Metadata) -> bool {
+     use std::os::unix::fs::MetadataExt;
+
+@@ -1376,24 +1340,27 @@ fn need_copy(from: &Path, to: &Path, b: &Behavior) -> bool {
+         return true;
+     }
+
+-    // Define special file mode bits (setuid, setgid, sticky).
+-    let extra_mode: u32 = 0o7000;
+-    // Define all file mode bits (including permissions).
+-    // setuid || setgid || sticky || permissions
+-    let all_modes: u32 = 0o7777;
+-
+-    // Check if any special mode bits are set in the specified mode,
+-    // source file mode, or destination file mode.
+-    if b.mode() & extra_mode != 0
+-        || from_meta.mode() & extra_mode != 0
+-        || to_meta.mode() & extra_mode != 0
++    #[cfg(unix)]
+     {
+-        return true;
+-    }
++        // Define special file mode bits (setuid, setgid, sticky).
++        let extra_mode: u32 = 0o7000;
++        // Define all file mode bits (including permissions).
++        // setuid || setgid || sticky || permissions
++        let all_modes: u32 = 0o7777;
++
++        // Check if any special mode bits are set in the specified mode,
++        // source file mode, or destination file mode.
++        if b.mode() & extra_mode != 0
++            || from_meta.mode() & extra_mode != 0
++            || to_meta.mode() & extra_mode != 0
++        {
++            return true;
++        }
+
+-    // Check if the mode of the destination file differs from the specified mode.
+-    if b.mode() != to_meta.mode() & all_modes {
+-        return true;
++        // Check if the mode of the destination file differs from the specified mode.
++        if b.mode() != to_meta.mode() & all_modes {
++            return true;
++        }
+     }
+
+     // Check if either the source or destination is not a file.
+@@ -1412,9 +1379,10 @@ fn need_copy(from: &Path, to: &Path, b: &Behavior) -> bool {
+         return true;
+     }
+
+-    if b.privileged {
++    #[cfg(unix)]
++    if b.unix.privileged {
+         #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+-        if b.preserve_context && contexts_differ(from, to) {
++        if b.unix.preserve_context && contexts_differ(from, to) {
+             return true;
+         }
+
+@@ -1422,12 +1390,12 @@ fn need_copy(from: &Path, to: &Path, b: &Behavior) -> bool {
+
+         // Check if the destination file's owner differs from the specified owner ID,
+         // or from the effective user ID when no owner is specified.
+-        if to_meta.uid() != b.owner_id.unwrap_or_else(|| geteuid().as_raw()) {
++        if to_meta.uid() != b.unix.owner_id.unwrap_or_else(|| geteuid().as_raw()) {
+             return true;
+         }
+
+         // Check if the group ID is specified and differs from the destination file's group.
+-        match b.group_id {
++        match b.unix.group_id {
+             Some(gid) if gid != to_meta.gid() => return true,
+             None if needs_copy_for_group(to, &to_meta) => return true,
+             _ => {}
+@@ -1555,10 +1523,10 @@ fn directory_creation_context(
+     path: &Path,
+     b: &Behavior,
+ ) -> Result<Option<uucore::selinux::FsCreateContext>, InstallError> {
+-    if b.default_context || !should_set_selinux_context(b) {
++    if b.unix.default_context || !should_set_selinux_context(b) {
+         return Ok(None);
+     }
+-    uucore::selinux::FsCreateContext::new(path, None, b.context.as_ref())
++    uucore::selinux::FsCreateContext::new(path, None, b.unix.context.as_ref())
+         .map(Some)
+         .map_err(|e| InstallError::SelinuxContextFailed(e.to_string()))
+ }
+@@ -1613,7 +1581,11 @@ fn create_dir_with<G>(
+     created: &mut Vec<PathBuf>,
+ ) -> std::io::Result<()> {
+     let _created_with = before_create(dir)?;
+-    match fs::DirBuilder::new().mode(DEFAULT_MODE).create(dir) {
++    #[cfg(unix)]
++    let result = fs::DirBuilder::new().mode(DEFAULT_MODE).create(dir);
++    #[cfg(windows)]
++    let result = fs::create_dir(dir);
++    match result {
+         Ok(()) => {
+             created.push(dir.to_path_buf());
+             Ok(())
+diff --git a/src/uu/install/src/unix.rs b/src/uu/install/src/unix.rs
+new file mode 100644
+index 0000000..066725e
+--- /dev/null
++++ b/src/uu/install/src/unix.rs
+@@ -0,0 +1,153 @@
++// This file is part of the uutils coreutils package.
++//
++// For the full copyright and license information, please view the LICENSE
++// file that was distributed with this source code.
++
++use std::ffi::OsString;
++use std::io::Write;
++
++use clap::ArgMatches;
++use uucore::entries::{grp2gid, usr2uid};
++use uucore::error::UResult;
++#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
++use uucore::selinux::is_selinux_enabled;
++use uucore::{show_error, show_warning, translate};
++
++use super::InstallError;
++
++const DEFAULT_STRIP_PROGRAM: &str = "strip";
++
++pub(super) static OPT_GROUP: &str = "group";
++pub(super) static OPT_MODE: &str = "mode";
++pub(super) static OPT_OWNER: &str = "owner";
++pub(super) static OPT_STRIP: &str = "strip";
++pub(super) static OPT_STRIP_PROGRAM: &str = "strip-program";
++pub(super) static OPT_PRESERVE_CONTEXT: &str = "preserve-context";
++pub(super) static OPT_CONTEXT: &str = "context";
++pub(super) static OPT_DEFAULT_CONTEXT: &str = "default-context";
++pub(super) static OPT_UNPRIVILEGED: &str = "unprivileged";
++
++#[allow(dead_code)]
++pub(super) struct Options {
++    pub(super) specified_mode: Option<u32>,
++    pub(super) owner_id: Option<u32>,
++    pub(super) group_id: Option<u32>,
++    pub(super) strip: bool,
++    pub(super) strip_program: String,
++    pub(super) caller_umask: u32,
++    pub(super) preserve_context: bool,
++    pub(super) context: Option<String>,
++    pub(super) default_context: bool,
++    pub(super) privileged: bool,
++}
++
++/// Resolve an owner/group argument to a numeric id.
++///
++/// First looks the value up by name (or by id) via `lookup`. When no matching
++/// entry exists but the value is a plain integer, that integer is used as the
++/// id directly. This matches GNU, which accepts unused numeric ids such as
++/// `install -o 1100`. Returns `None` when the value is neither known nor numeric.
++fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Option<u32> {
++    lookup(value).ok().or_else(|| value.parse::<u32>().ok())
++}
++
++pub(super) fn parse_mode(
++    matches: &ArgMatches,
++    considering_dir: bool,
++    diag_args: Option<&[OsString]>,
++) -> UResult<Option<u32>> {
++    let specified_mode: Option<u32> = if matches.contains_id(OPT_MODE) {
++        let x = matches.get_one::<String>(OPT_MODE).ok_or(1)?;
++        Some(uucore::mode::parse(x, considering_dir, 0).map_err(|err| {
++            let message = translate!("install-error-invalid-mode", "error" => err.to_string());
++            // When the diagnostic is rendered it is already on stderr; exit quietly.
++            if !diag_args.is_some_and(|args| err.render_mode_value(args, x, 0, &message)) {
++                show_error!("{message}");
++            }
++            1
++        })?)
++    } else {
++        None
++    };
++
++    Ok(specified_mode)
++}
++
++pub(super) fn options(
++    matches: &ArgMatches,
++    specified_mode: Option<u32>,
++    compare: bool,
++) -> UResult<Options> {
++    let strip = matches.get_flag(OPT_STRIP);
++    let strip_program = match matches.get_one::<String>(OPT_STRIP_PROGRAM) {
++        Some(p) => {
++            if !strip
++                && writeln!(
++                    std::io::stderr(),
++                    "install: {}",
++                    translate!("install-warning-no-strip-with-program")
++                )
++                .is_err()
++            {
++                uucore::error::set_exit_code(1);
++            }
++            p
++        }
++        None => DEFAULT_STRIP_PROGRAM,
++    }
++    .to_string();
++
++    if compare && strip {
++        show_error!(
++            "{}",
++            translate!("install-error-mutually-exclusive-compare-strip")
++        );
++        return Err(1.into());
++    }
++
++    // Check if compare is used with non-permission mode bits
++    if compare && let Some(mode) = specified_mode {
++        let non_permission_bits = 0o7000; // setuid, setgid, sticky bits
++        if mode & non_permission_bits != 0 {
++            show_error!("{}", translate!("install-warning-compare-ignored"));
++        }
++    }
++
++    let owner_id = if let Some(owner) = matches.get_one::<String>(OPT_OWNER) {
++        Some(resolve_id(owner, usr2uid).ok_or_else(|| InstallError::InvalidUser(owner.clone()))?)
++    } else {
++        None
++    };
++
++    let group_id = if let Some(group) = matches.get_one::<String>(OPT_GROUP) {
++        Some(resolve_id(group, grp2gid).ok_or_else(|| InstallError::InvalidGroup(group.clone()))?)
++    } else {
++        None
++    };
++
++    #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
++    let selinux_enabled = is_selinux_enabled();
++    #[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
++    let selinux_enabled = false;
++
++    let mut context = matches.get_one::<String>(OPT_CONTEXT).cloned();
++    if context.is_some() && !selinux_enabled {
++        show_warning!("{}", translate!("install-warning-context-ignored"));
++        context = None;
++    }
++    let default_context = matches.get_flag(OPT_DEFAULT_CONTEXT) && selinux_enabled;
++    let privileged = !matches.get_flag(OPT_UNPRIVILEGED);
++
++    Ok(Options {
++        specified_mode,
++        owner_id,
++        group_id,
++        strip,
++        strip_program,
++        caller_umask: uucore::mode::get_umask(),
++        preserve_context: matches.get_flag(OPT_PRESERVE_CONTEXT),
++        context,
++        default_context,
++        privileged,
++    })
++}
+diff --git a/tests/by-util/test_install_windows.rs b/tests/by-util/test_install_windows.rs
+new file mode 100644
+index 0000000..76c8f26
+--- /dev/null
++++ b/tests/by-util/test_install_windows.rs
+@@ -0,0 +1,56 @@
++// This file is part of the uutils coreutils package.
++//
++// For the full copyright and license information, please view the LICENSE
++// file that was distributed with this source code.
++
++use rstest::rstest;
++use uutests::{at_and_ucmd, new_ucmd};
++
++#[rstest]
++#[case(r"new\sub\dest")]
++#[case("new/sub/dest")]
++fn test_install_create_leading(#[case] dest: &str) {
++    let (at, mut cmd) = at_and_ucmd!();
++    at.write("source", "contents");
++    cmd.args(&["-D", "source", dest]).succeeds().no_stderr();
++    assert_eq!(at.read(dest), "contents");
++}
++
++#[test]
++fn test_install_directories() {
++    let (at, mut cmd) = at_and_ucmd!();
++    cmd.args(&["-d", r"one\two", "three"]).succeeds();
++    assert!(at.dir_exists("one/two"));
++    assert!(at.dir_exists("three"));
++}
++
++#[test]
++fn test_install_multiple_sources() {
++    let (at, mut cmd) = at_and_ucmd!();
++    at.write("a", "first");
++    at.write("b", "second");
++    cmd.args(&["-D", "-t", r"build\bin", "a", "b"]).succeeds();
++    assert_eq!(at.read("build/bin/a"), "first");
++    assert_eq!(at.read("build/bin/b"), "second");
++}
++
++#[rstest]
++#[case("-m", "755")]
++#[case("-o", "owner")]
++#[case("-g", "group")]
++fn test_install_rejects_unix_options(#[case] flag: &str, #[case] value: &str) {
++    let (at, mut cmd) = at_and_ucmd!();
++    at.write("source", "new");
++    at.write("dest", "old");
++    cmd.args(&[flag, value, "source", "dest"]).fails();
++    assert_eq!(at.read("dest"), "old");
++}
++
++#[test]
++fn test_install_help() {
++    new_ucmd!()
++        .arg("--help")
++        .succeeds()
++        .stdout_contains("--target-directory")
++        .stdout_does_not_contain("--mode");
++}
+diff --git a/tests/tests.rs b/tests/tests.rs
+index 01d7b37..8ea17d6 100644
+--- a/tests/tests.rs
++++ b/tests/tests.rs
+@@ -183,7 +183,8 @@ mod test_hostname;
+ mod test_id;
+
+ #[cfg(feature = "install")]
+-#[path = "by-util/test_install.rs"]
++#[cfg_attr(unix, path = "by-util/test_install.rs")]
++#[cfg_attr(windows, path = "by-util/test_install_windows.rs")]
+ mod test_install;
+
+ #[cfg(feature = "join")]

@@ -1,0 +1,63 @@
+name: Verify Windows install
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and exercise the Windows install command
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Get-Revision($dir, $url, $sha) {
+            git init $dir
+            git -C $dir config core.autocrlf false
+            git -C $dir remote add origin $url
+            git -C $dir fetch --depth 1 origin $sha
+            git -C $dir checkout --detach FETCH_HEAD
+            if ((git -C $dir rev-parse HEAD) -ne $sha) { throw 'Wrong revision' }
+          }
+          Get-Revision upstream https://github.com/uutils/coreutils.git 9abc6e47fadcb0db1fd69bbd598c660ca270780d
+          rustup target add $env:TARGET
+          $common = @('--quiet', '--locked', '--manifest-path', 'upstream/Cargo.toml', '--target', $env:TARGET)
+          $specific = @('--no-default-features', '--features', 'install')
+          $PSNativeCommandUseErrorActionPreference = $false
+          $diagnostics = cargo check @common @specific --bin coreutils 2>&1 | Out-String
+          $status = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($status -eq 0 -or $diagnostics -notmatch 'install::uumain' -or $diagnostics -notmatch 'install::uu_app') {
+            throw 'Unexpected baseline build result'
+          }
+          Write-Output 'Confirmed the missing install entry points on the pinned revision.'
+          $patch = (Resolve-Path patches/install.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"))
+          git -C upstream apply --check $patch
+          git -C upstream apply $patch
+          git -C upstream diff --check
+          cargo build @common -p uu_install --bin install
+          cargo test @common @specific --test tests -- test_install::
+          cargo build @common --no-default-features --features feat_os_windows --bin coreutils
+          $bin = "upstream/target/$env:TARGET/debug"
+          python tests/test_install.py "$bin/install.exe" "$bin/coreutils.exe" $env:TARGET
