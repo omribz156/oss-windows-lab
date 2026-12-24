@@ -134,7 +134,8 @@ def exercise(names, verify, probe):
 
     exe = app / "coreutils.exe"
     manager = app / "bin/coreutils-manager.exe"
-    first_name, second_name = names
+    first_name = names[0]
+    second_name = names[1] if len(names) > 1 else "cat"
     additions = {n.encode() for n in names}
     for upgrade in (False, True):
         try:
