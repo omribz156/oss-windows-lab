@@ -1,0 +1,97 @@
+diff --git a/src/globiter.rs b/src/globiter.rs
+index b784b74..6edb86a 100644
+--- a/src/globiter.rs
++++ b/src/globiter.rs
+@@ -102,2 +102,6 @@ impl<'argsline> GlobArgs<'argsline> {
+     }
++
++    pub(crate) fn use_msvc_quoting(&mut self) {
++        self.parser.msvc_quoting = true;
++    }
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index a330f82..b4a07f0 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -85,2 +85,13 @@ pub fn args_os() -> ArgsOs {
+
++/// Like [`args_os`], but use the modern Microsoft C runtime's rules for
++/// quotes in arguments. For example, `"a""a" b` passes `a"a` and `b`.
++/// The choice applies only to this iterator.
++#[cfg(windows)]
++#[must_use]
++pub fn args_os_msvc() -> ArgsOs {
++    let mut iter = args_os();
++    iter.args.use_msvc_quoting();
++    iter
++}
++
+ #[cfg(windows)]
+@@ -208 +219,39 @@ fn test_parse_multi() {
+ }
++
++#[test]
++fn doubled_quotes_in_msvc_arguments() {
++    let cmd: Vec<_> = r#""a""a" "a""a" "a""a""#.encode_utf16().collect();
++    let mut args = globiter::GlobArgs::new(&cmd);
++    args.use_msvc_quoting();
++    let text: Vec<_> = args.map(|arg| arg.text).collect();
++    assert_eq!(text, [r#"a"a"#, r#"a"a"#, r#"a"a"#]);
++}
++
++#[test]
++fn msvc_quotes_after_backslashes() {
++    for (input, expected) in [
++        (r#""one\\"two three"#, [r#"one\two"#, "three"]),
++        (r#"one\\"two three" four"#, [r#"one\two three"#, "four"]),
++        (r#""one"\\"two three" four"#, [r#"one\two three"#, "four"]),
++        (r#""one\""two three" four"#, [r#"one"two"#, "three four"]),
++    ] {
++        let cmd: Vec<_> = input.encode_utf16().collect();
++        let mut args = globiter::GlobArgs::new(&cmd);
++        args.use_msvc_quoting();
++        let text: Vec<_> = args.map(|arg| arg.text).collect();
++        assert_eq!(text, expected, "{input}");
++    }
++}
++
++#[test]
++#[cfg(not(feature = "glob-quoted-on-windows"))]
++fn msvc_glob_after_doubled_quote() {
++    let cmd: Vec<_> = r#""one""two*" *.txt"#.encode_utf16().collect();
++    let mut args = globiter::GlobArgs::new(&cmd);
++    args.use_msvc_quoting();
++    let first = args.next().unwrap();
++    assert_eq!(first.text, r#"one"two*"#);
++    assert!(first.pattern.is_none());
++    assert_eq!(args.next().unwrap().pattern.as_deref(), Some("*.txt"));
++    assert!(args.next().is_none());
++}
+diff --git a/src/parser.rs b/src/parser.rs
+index 09864fd..310cbba 100644
+--- a/src/parser.rs
++++ b/src/parser.rs
+@@ -6,2 +6,3 @@ pub struct CommandLineWParser<'argsline> {
+     line: std::slice::Iter<'argsline, u16>,
++    pub(crate) msvc_quoting: bool,
+ }
+@@ -14,2 +15,3 @@ impl<'argsline> CommandLineWParser<'argsline> {
+             line: command_line_args_ucs2.iter(),
++            msvc_quoting: false,
+         }
+@@ -88,6 +90,7 @@ impl<'argsline> CommandLineWParser<'argsline> {
+                 OnQuote => match cu {
++                    BACKSLASH if self.msvc_quoting => Backslashes(1, false),
+                     QUOTE => {
+-                        // In quoted arg "" means literal quote and the end of the quoted string (but not arg)
++                        // A doubled quote stays inside a quoted argument under MSVC rules.
+                         push(CharCode::Quoted(QUOTE));
+-                        InArg(false)
++                        InArg(self.msvc_quoting)
+                     },
+@@ -114,2 +117,5 @@ impl<'argsline> CommandLineWParser<'argsline> {
+                             InArg(quoted)
++                        } else if self.msvc_quoting {
++                            // The quote after a complete pair still opens or closes quoting.
++                            if quoted { OnQuote } else { InArg(true) }
+                         } else if quoted {
