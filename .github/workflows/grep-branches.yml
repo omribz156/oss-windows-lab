@@ -61,7 +61,7 @@ jobs:
           cargo build --locked --target $env:TARGET --bin grep
           python ../tests/grep_offsets.py target/$env:TARGET/debug/grep.exe
           $PSNativeCommandUseErrorActionPreference = $false
-          cargo test --locked --target $env:TARGET --test test_grep -- --test-threads=4 *> ../native.log
+          cargo test --locked --target $env:TARGET --lib --test test_grep -- --test-threads=4 *> ../native.log
           $rc = $LASTEXITCODE
           Select-String -Path ../native.log -Pattern '^test result:' | ForEach-Object { $_.Line }
           if ($rc -ne 0) { throw 'Native integration suite failed' }
@@ -110,10 +110,30 @@ jobs:
           echo "Cygwin recursive lookup passed"
           cp ../tests/pty_pairs.rs tests/
           cargo test --locked --quiet --no-run
-          control=$(find "$CARGO_TARGET_DIR" -name 'pty_pairs*.exe' -type f -print -quit)
-          test -n "$control"
-          cp "$control" ../control.exe
-
+          failures=0
+          bounded() {
+            local label="$1"; shift
+            local result=0
+            timeout --kill-after=5s 45s "$@" >../check.log 2>&1 || result=$?
+            echo "$label exit: $result"
+            grep -E '^Terminal batches|^test result:' ../check.log || :
+            if grep -q 'Failed to get PTY path' ../check.log; then echo 'ttyname failed'; fi
+            if grep -q 'util.rs:.*:' ../check.log; then echo 'uutests call failed'; fi
+            if grep -q 'Resource temporarily unavailable' ../check.log; then echo 'Resource temporarily unavailable'; fi
+            if grep -q 'No such file or directory' ../check.log; then echo 'Missing terminal path'; fi
+            for kind in EAGAIN EACCES ENOENT ENXIO EMFILE ENOSPC EBUSY EBADF EIO EINVAL; do
+              if grep -qw "$kind" ../check.log; then echo "Observed $kind"; fi
+            done
+            if [ "$result" -ne 0 ]; then failures=$((failures+1)); fi
+          }
+          cp Cargo.toml ../control.toml
+          cp Cargo.lock ../control.lock
+          pairs() {
+            bounded "$1" cargo test --offline --locked --quiet --test pty_pairs -- --nocapture
+          }
+          pairs "Baseline 1"
+          pairs "Baseline 2"
+          failures=0
           # Use the locked dependency already downloaded by Cargo.
           cp -R "$CARGO_HOME"/registry/src/*/uutests-0.13.0 ../uutests
           test "$(sha256sum ../uutests/src/lib/util.rs | cut -d' ' -f1)" = e274ee3722efa37e8557c763ec3dca70ab3be43347a88503fd4dc81874dd2283
@@ -123,20 +143,8 @@ jobs:
           sed -i '/^name = "uutests"$/{n; /^version = "0.13.0"$/{n;N;d;}}' Cargo.lock
           echo "After serialization"
           cargo test --offline --locked --no-run --quiet
-          failures=0
-          bounded() {
-            local label="$1"; shift
-            local result=0
-            timeout --kill-after=5s 45s "$@" >../check.log 2>&1 || result=$?
-            echo "$label exit: $result"
-            grep -E '^Repeated terminal names|^Failed terminal allocations|^test result:' ../check.log || :
-            if grep -q 'Failed to get PTY path' ../check.log; then echo 'ttyname failed'; fi
-            if grep -q 'util.rs:.*:' ../check.log; then echo 'uutests call failed'; fi
-            if grep -q 'Resource temporarily unavailable' ../check.log; then echo 'Resource temporarily unavailable'; fi
-            if grep -q 'No such file or directory' ../check.log; then echo 'Missing terminal path'; fi
-            if [ "$result" -ne 0 ]; then failures=$((failures+1)); fi
-          }
-          bounded Pairs cargo test --offline --locked --quiet --test pty_pairs -- --nocapture
+          pairs "Pairs 1"
+          pairs "Pairs 2"
           for n in 1 2 3; do
             bounded "Suite $n" cargo test --offline --locked --quiet --test test_grep -- --test-threads=4
           done
@@ -147,6 +155,8 @@ jobs:
           done
           echo "Failures after serialization: $failures"
           saved=$failures
-          echo "Original allocation control"
-          bounded Control ../control.exe --nocapture
+          cp ../control.toml Cargo.toml
+          cp ../control.lock Cargo.lock
+          pairs "Baseline 3"
+          pairs "Baseline 4"
           test "$saved" -eq 0
