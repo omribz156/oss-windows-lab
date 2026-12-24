@@ -40,14 +40,14 @@ jobs:
             if ((git -C $dir rev-parse HEAD) -ne $sha) { throw 'Wrong revision' }
           }
           Get-Revision source https://github.com/microsoft/coreutils.git b8c356bd596d93b49f1fa2f839982a151293f02d
+          $patch = (Resolve-Path patches/sed-submodule.patch).Path
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace([Environment]::NewLine, [string][char]10))
+          git -C source apply --index --check $patch
+          git -C source apply --index $patch
+          git -C source diff --cached --check
           git -C source -c core.autocrlf=false submodule update --init --recursive --depth 1
           if ((git -C source/deps/coreutils rev-parse HEAD) -ne '1c5cd93cc1b2f59d44fb08c6161d9776a874449c') { throw 'Unexpected coreutils commit' }
-          Get-Revision source/deps/sed https://github.com/uutils/sed.git 3b464d115afddedf2271ff7b3d9564aa2103d752
-          $patch = (Resolve-Path patches/sed-dispatch.patch).Path
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace([Environment]::NewLine, [string][char]10))
-          git -C source apply --check $patch
-          git -C source apply $patch
-          git -C source diff --check
+          if ((git -C source/deps/sed rev-parse HEAD) -ne '26e994739528233d1d0b8a1fbe569d85bbdff4aa') { throw 'Unexpected sed commit' }
       - name: Build the combined release binary
         working-directory: source
         shell: pwsh
@@ -60,6 +60,8 @@ jobs:
           $env:RUSTC_BOOTSTRAP = '1'
           cargo build --locked --config .cargo/release.toml --release --target $env:TARGET --bin coreutils
       - name: Edit streams and files, install, upgrade and remove
+        env:
+          CHECK_FINAL_RECORD: '1'
         run: python tests/test_sed_install.py
       - name: Check the declared Rust minimum
         if: ${{ !cancelled() }}

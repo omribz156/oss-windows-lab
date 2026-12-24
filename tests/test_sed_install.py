@@ -52,6 +52,18 @@ def check_program(root, command):
     ]
     for idx, (args, data, expected) in enumerate(cases):
         require(transform(args, data) == expected, "stream case " + str(idx))
+    if os.getenv("CHECK_FINAL_RECORD") == "1":
+        require(transform(["N"], b"unterminated") == b"unterminated", "N at EOF")
+        require(transform(["N;D"], b"x\ny") == b"y", "N after D")
+        with tempfile.TemporaryDirectory(dir=root) as folder:
+            inputs = [Path(folder) / name for name in ("alpha file", "beta file")]
+            for file in inputs:
+                file.write_bytes(b"old\r\nold")
+            transform(["-i.bak", "1s/old/new/", *map(str, inputs)])
+            for file in inputs:
+                require(file.read_bytes() == b"new\r\nold", "reset address between files")
+                require(Path(str(file) + ".bak").read_bytes() == b"old\r\nold", "per-file backup")
+        print("Verified unterminated records and separate in-place editing", flush=True)
     transform(["s/no-end"], status=1)
     transform(["p", "absent-file"], status=1)
     (root / "two words.txt").write_bytes(b"old value\n")
@@ -84,6 +96,16 @@ def scenarios(root, command):
             cwd=cwd, data=records)
         require(all((cwd / f).read_bytes() == b"new\n" for f in ["first file.txt", "second.txt"]),
                 "file pipeline")
+        if os.getenv("CHECK_FINAL_RECORD") == "1":
+            with subprocess.Popen([*host, "find", ".", "-type", "f", "-print0"], cwd=cwd,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as producer:
+                result = subprocess.run([*host, "xargs", "-0", *sed, "-i", "s/new/pipe/"],
+                                        cwd=cwd, stdin=producer.stdout, capture_output=True, timeout=30)
+                require(producer.wait(timeout=30) == 0 and not producer.stderr.read(), "find producer")
+                require(result.returncode == 0 and not result.stderr and not result.stdout, "pipe consumer")
+            require(all((cwd / name).read_bytes() == b"pipe\n" for name in ("first file.txt", "second.txt")),
+                    "direct file pipeline")
+            print("Verified live find to xargs pipe", flush=True)
     print("Verified find, xargs and sed on two files", flush=True)
 
 
