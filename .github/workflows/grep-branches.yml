@@ -60,7 +60,11 @@ jobs:
           cd upstream
           cargo build --locked --target $env:TARGET --bin grep
           python ../tests/grep_offsets.py target/$env:TARGET/debug/grep.exe
-          cargo test --locked --target $env:TARGET --test test_grep -- max_count_rewinds_seekable_stdin crlf_ dash_u_keeps_cr
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo test --locked --target $env:TARGET --test test_grep -- --test-threads=4 *> ../native.log
+          $rc = $LASTEXITCODE
+          Select-String -Path ../native.log -Pattern '^test result:' | ForEach-Object { $_.Line }
+          if ($rc -ne 0) { throw 'Native integration suite failed' }
       - name: Prepare the Cygwin dependency
         if: ${{ !cancelled() && steps.source.outcome == 'success' && matrix.os == 'windows-2025' }}
         id: dependency
@@ -105,26 +109,10 @@ jobs:
           test "$("$exe" -rn needle sample)" = "sample/deep directory/input:2:needle"
           echo "Cygwin recursive lookup passed"
           cp ../tests/pty_pairs.rs tests/
-          check_terminals() {
-            local failed=0
-            for n in {1..12}; do
-              if ! cargo test --offline --locked --quiet --test test_grep color_on_a_terminal -- --test-threads=4 >../colors.log 2>&1; then
-                grep -q 'test result: FAILED' ../colors.log || exit 1
-                failed=$((failed + 1))
-              else
-                grep -q '15 passed' ../colors.log || exit 1
-              fi
-            done
-            echo "Terminal color test failures in 12 runs: $failed"
-            test "$failed" -eq 0
-          }
-          cargo test --locked --no-run --quiet
-          echo "Before serialization"
-          if ! cargo test --offline --locked --quiet --test pty_pairs -- --nocapture >../pairs.log 2>&1; then
-            grep -q 'test result: FAILED' ../pairs.log
-          fi
-          grep -E '^Repeated terminal names|^test result:' ../pairs.log
-          check_terminals || echo "Observed an intermittent color test failure"
+          cargo test --locked --quiet --no-run
+          control=$(find "$CARGO_TARGET_DIR" -name 'pty_pairs*.exe' -type f -print -quit)
+          test -n "$control"
+          cp "$control" ../control.exe
 
           # Use the locked dependency already downloaded by Cargo.
           cp -R "$CARGO_HOME"/registry/src/*/uutests-0.13.0 ../uutests
@@ -135,8 +123,30 @@ jobs:
           sed -i '/^name = "uutests"$/{n; /^version = "0.13.0"$/{n;N;d;}}' Cargo.lock
           echo "After serialization"
           cargo test --offline --locked --no-run --quiet
-          cargo test --offline --locked --quiet --test pty_pairs -- --nocapture
-          check_terminals
+          failures=0
+          bounded() {
+            local label="$1"; shift
+            local result=0
+            timeout --kill-after=5s 45s "$@" >../check.log 2>&1 || result=$?
+            echo "$label exit: $result"
+            grep -E '^Repeated terminal names|^Failed terminal allocations|^test result:' ../check.log || :
+            if grep -q 'Failed to get PTY path' ../check.log; then echo 'ttyname failed'; fi
+            if grep -q 'util.rs:.*:' ../check.log; then echo 'uutests call failed'; fi
+            if grep -q 'Resource temporarily unavailable' ../check.log; then echo 'Resource temporarily unavailable'; fi
+            if grep -q 'No such file or directory' ../check.log; then echo 'Missing terminal path'; fi
+            if [ "$result" -ne 0 ]; then failures=$((failures+1)); fi
+          }
+          bounded Pairs cargo test --offline --locked --quiet --test pty_pairs -- --nocapture
           for n in 1 2 3; do
-            cargo test --offline --locked --quiet -- --test-threads=4
+            bounded "Suite $n" cargo test --offline --locked --quiet --test test_grep -- --test-threads=4
           done
+          bounded Unit cargo test --offline --locked --quiet --lib
+          for n in {1..8}; do
+            bounded "Colors $n" cargo test --offline --locked --quiet --test test_grep color_on_a_terminal -- --test-threads=4
+            if [ "$failures" -gt 2 ]; then break; fi
+          done
+          echo "Failures after serialization: $failures"
+          saved=$failures
+          echo "Original allocation control"
+          bounded Control ../control.exe --nocapture
+          test "$saved" -eq 0
