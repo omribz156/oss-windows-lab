@@ -1,0 +1,49 @@
+name: Check findutils manuals on Windows
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      LANG: en_US.UTF-8
+    steps:
+      - name: Verify the public pull request revision
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          git init source
+          git -C source config core.autocrlf false
+          git -C source fetch --depth 1 https://github.com/uutils/findutils.git refs/pull/1134/head
+          $revision = '9cfcdffaa446667b49aa22f148c76855c631f9ee'
+          if ((git -C source rev-parse FETCH_HEAD) -ne $revision) { throw 'Unexpected PR revision' }
+          git -C source checkout --detach $revision
+          rustup toolchain install 1.101.0 --profile minimal --component clippy --no-self-update
+          rustup target add $env:TARGET --toolchain 1.101.0
+      - name: Check all targets, stdin handling and generated manuals
+        working-directory: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:RUSTUP_TOOLCHAIN = '1.101.0'
+          $common = @('--locked', '--target', $env:TARGET)
+          cargo clippy @common --all-targets -- -D warnings
+          cargo test @common --test test_find files0_
+          cargo test @common --example manpages
